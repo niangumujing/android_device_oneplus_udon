@@ -42,6 +42,7 @@ final class ComputerControlDriver {
     private static final String TAG = "UdonCcDriver";
     private static final int SCREENSHOT_MAX_WIDTH = 720;
     private static final int SCREENSHOT_QUALITY = 65;
+    private static final int OPEN_RETRY_LIMIT = 2;
 
     interface LifecycleListener {
         void onSessionActive();
@@ -63,6 +64,7 @@ final class ComputerControlDriver {
     private volatile String mCurrentPackage = "";
     private volatile int mHandedOffTaskId = -1;
     private volatile CountDownLatch mStabilityLatch = new CountDownLatch(0);
+    private volatile CountDownLatch mLastCloseLatch = new CountDownLatch(0);
 
     ComputerControlDriver(Context context) {
         mContext = context.getApplicationContext();
@@ -128,52 +130,64 @@ final class ComputerControlDriver {
             throw new IllegalStateException("computer_control_unavailable");
         }
 
-        ComputerControlSessionParams params = new ComputerControlSessionParams.Builder()
-                .setName("udon-assistant-" + SystemClock.uptimeMillis())
-                .setTargetComputerControlVersion(VirtualDeviceManager.COMPUTER_CONTROL_VERSION)
-                .setTargetPackageNames(List.of(ComputerControlSession.TARGET_PACKAGE_WILDCARD))
-                .build();
+        ComputerControlSession session = null;
+        int lastError = -1;
+        for (int attempt = 0; attempt <= OPEN_RETRY_LIMIT; attempt++) {
+            ComputerControlSessionParams params = new ComputerControlSessionParams.Builder()
+                    .setName("udon-assistant-" + SystemClock.uptimeMillis())
+                    .setTargetComputerControlVersion(VirtualDeviceManager.COMPUTER_CONTROL_VERSION)
+                    .setTargetPackageNames(List.of(ComputerControlSession.TARGET_PACKAGE_WILDCARD))
+                    .build();
 
-        CountDownLatch createdLatch = new CountDownLatch(1);
-        AtomicReference<ComputerControlSession> ref = new AtomicReference<>();
-        AtomicInteger errRef = new AtomicInteger(-1);
+            CountDownLatch createdLatch = new CountDownLatch(1);
+            AtomicReference<ComputerControlSession> ref = new AtomicReference<>();
+            AtomicInteger errRef = new AtomicInteger(-1);
 
-        vdm.requestComputerControlSession(params, mCallbackExecutor,
-                new ComputerControlSession.Callback() {
-                    @Override
-                    public void onSessionPending(IntentSender intentSender) {
-                        errRef.set(ComputerControlSession.ERROR_PERMISSION_DENIED);
-                        createdLatch.countDown();
-                    }
+            vdm.requestComputerControlSession(params, mCallbackExecutor,
+                    new ComputerControlSession.Callback() {
+                        @Override
+                        public void onSessionPending(IntentSender intentSender) {
+                            errRef.set(ComputerControlSession.ERROR_PERMISSION_DENIED);
+                            createdLatch.countDown();
+                        }
 
-                    @Override
-                    public void onSessionCreated(ComputerControlSession session) {
-                        ref.set(session);
-                        createdLatch.countDown();
-                    }
+                        @Override
+                        public void onSessionCreated(ComputerControlSession s) {
+                            ref.set(s);
+                            createdLatch.countDown();
+                        }
 
-                    @Override
-                    public void onSessionCreationFailed(int errorCode) {
-                        errRef.set(errorCode);
-                        createdLatch.countDown();
-                    }
+                        @Override
+                        public void onSessionCreationFailed(int errorCode) {
+                            errRef.set(errorCode);
+                            createdLatch.countDown();
+                        }
 
-                    @Override
-                    public void onSessionClosed() {
-                        Log.i(TAG, "ComputerControlSession callback onSessionClosed");
-                    }
-                });
+                        @Override
+                        public void onSessionClosed() {
+                            Log.i(TAG, "ComputerControlSession callback onSessionClosed");
+                        }
+                    });
 
-        if (!createdLatch.await(10, TimeUnit.SECONDS)) {
-            throw new IllegalStateException("session_create_timeout");
+            if (!createdLatch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("session_create_timeout");
+            }
+            session = ref.get();
+            if (session != null) break;
+            lastError = errRef.get();
+            if (lastError == ComputerControlSession.ERROR_SESSION_LIMIT_REACHED
+                    && attempt < OPEN_RETRY_LIMIT) {
+                Log.w(TAG, "Session busy on attempt " + (attempt + 1) + ", retrying...");
+                SystemClock.sleep(450);
+                continue;
+            }
+            throw new IllegalStateException(mapCreateError(lastError));
         }
-        ComputerControlSession session = ref.get();
-        if (session == null) {
-            throw new IllegalStateException(mapCreateError(errRef.get()));
-        }
 
+        final ComputerControlSession createdSession = session;
+        final CountDownLatch closeLatch = new CountDownLatch(1);
         CountDownLatch activeLatch = new CountDownLatch(1);
-        session.setLifecycleCallback(mCallbackExecutor, new ComputerControlSession.LifecycleCallback() {
+        createdSession.setLifecycleCallback(mCallbackExecutor, new ComputerControlSession.LifecycleCallback() {
             @Override
             public void onActive() {
                 mActive = true;
@@ -198,7 +212,7 @@ final class ComputerControlDriver {
             @Override
             public void onClosed(int closeReason) {
                 synchronized (mLock) {
-                    if (mSession == session) {
+                    if (mSession == createdSession) {
                         mSession = null;
                     }
                 }
@@ -206,12 +220,13 @@ final class ComputerControlDriver {
                 mBlocked = false;
                 mHandedOffTaskId = -1;
                 mTree.invalidate();
+                closeLatch.countDown();
                 LifecycleListener l = mListener;
                 if (l != null) l.onSessionClosed(closeReason);
             }
         });
 
-        session.setStabilityListener(Duration.ofMillis(450), mCallbackExecutor,
+        createdSession.setStabilityListener(Duration.ofMillis(450), mCallbackExecutor,
                 new ComputerControlSession.StabilityListener() {
                     @Override
                     public void onSessionStable() {
@@ -225,7 +240,8 @@ final class ComputerControlDriver {
                 });
 
         synchronized (mLock) {
-            mSession = session;
+            mSession = createdSession;
+            mLastCloseLatch = closeLatch;
             mHandedOffTaskId = -1;
         }
 
@@ -319,7 +335,7 @@ final class ComputerControlDriver {
                     AccessibilityNodeInfo node = mTree.node(action.getInt("id"), epoch);
                     Rect b = new Rect();
                     node.getBoundsInScreen(b);
-                    if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    if (node.isClickable() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                         via = "a11y_click";
                     } else {
                         session.tap(clamp(b.centerX(), size.getWidth()),
@@ -468,8 +484,13 @@ final class ComputerControlDriver {
     /** Moves all automated tasks to main display and closes the session (permanent handoff). */
     void handOverToMainDisplay() {
         ComputerControlSession session = getActiveSession();
+        CountDownLatch closeLatch = mLastCloseLatch;
         if (session != null) {
             session.handOverApplications();
+            try {
+                closeLatch.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
         }
     }
 
@@ -484,9 +505,11 @@ final class ComputerControlDriver {
 
     void closeSession() {
         ComputerControlSession session;
+        CountDownLatch closeLatch;
         synchronized (mLock) {
             session = mSession;
             mSession = null;
+            closeLatch = mLastCloseLatch;
         }
         mActive = false;
         mBlocked = false;
@@ -497,6 +520,12 @@ final class ComputerControlDriver {
                 session.close();
             } catch (Throwable t) {
                 Log.w(TAG, "closeSession error", t);
+            }
+        }
+        if (closeLatch != null) {
+            try {
+                closeLatch.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
             }
         }
     }

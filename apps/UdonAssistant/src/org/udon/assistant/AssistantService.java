@@ -155,6 +155,7 @@ public final class AssistantService extends Service {
     private volatile int mSteps = 0;
     private volatile boolean mNeedsIntervention = false;
     private volatile long mCreatedAt = 0L;
+    private volatile int mLastStartId = -1;
     private final List<String> mStepLog = Collections.synchronizedList(new ArrayList<>());
 
     @Override
@@ -217,10 +218,15 @@ public final class AssistantService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        mLastStartId = startId;
         if (intent == null || intent.getAction() == null) {
             return START_NOT_STICKY;
         }
         String action = intent.getAction();
+        if (ACTION_START_TASK.equals(action) || ACTION_CHAT.equals(action)
+                || ACTION_OPEN_APP.equals(action)) {
+            startForeground(NOTIFICATION_ID, buildNotification("紫霄助手", "正在准备任务…"));
+        }
         if (ACTION_START_TASK.equals(action)) {
             long run = mGeneration.incrementAndGet();
             mModel.cancel();
@@ -284,10 +290,10 @@ public final class AssistantService extends Service {
             mCurrentAction = "回答完成";
             saveCurrentToHistory();
             publishState();
-            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopForegroundIfIdle(run);
         } catch (Exception e) {
             if (mGeneration.get() != run) return;
-            markFailed(explainError(e.getMessage()));
+            markFailed(run, explainError(e.getMessage()));
         }
     }
 
@@ -317,7 +323,7 @@ public final class AssistantService extends Service {
             publishState();
         } catch (Exception e) {
             if (mGeneration.get() != run) return;
-            markFailed(explainError(e.getMessage()));
+            markFailed(run, explainError(e.getMessage()));
         }
     }
 
@@ -332,6 +338,7 @@ public final class AssistantService extends Service {
             String firstPkg = AppScope.resolveFirstPackage(this, taskPrompt);
             if (firstPkg.isEmpty()) throw new IllegalArgumentException("未找到可启动的应用");
 
+            Log.i(TAG, "Starting task firstPkg=" + firstPkg + " prompt=" + clip(taskPrompt, 120));
             mCurrentApp = AppScope.labelFor(this, firstPkg);
             mCurrentAction = "正在启动独立后台工作区…";
             updateNotification("正在启动后台任务", mCurrentApp);
@@ -345,13 +352,18 @@ public final class AssistantService extends Service {
             executeLoop(run);
         } catch (Exception e) {
             if (mGeneration.get() != run) return;
-            markFailed(explainError(e.getMessage()));
+            markFailed(run, explainError(e.getMessage()));
         }
     }
 
     private void executeLoop(long run) {
+        final int maxSteps = 60;
         long deadline = SystemClock.elapsedRealtime() + 10 * 60_000L;
         JSONArray history = new JSONArray();
+        List<String> recentSigs = new ArrayList<>();
+        String memory = "";
+        String lastScreenFp = "";
+        String lastOp = "";
         int rejected = 0;
         int handoffChecks = 0;
         int emptyTransitions = 0;
@@ -362,7 +374,7 @@ public final class AssistantService extends Service {
             String modelName = TaskStore.getModel(this);
             String key = Credentials.load(this);
 
-            while (mGeneration.get() == run && mSteps < 60
+            while (mGeneration.get() == run && mSteps < maxSteps
                     && SystemClock.elapsedRealtime() < deadline) {
                 if (!mDriver.isActive()) {
                     if (mDriver.isBlocked()) return;
@@ -385,6 +397,14 @@ public final class AssistantService extends Service {
                 }
                 emptyTransitions = 0;
 
+                String screenFp = screenFingerprint(pkg, nodes);
+                if (recoveryHint.isEmpty() && !lastScreenFp.isEmpty()
+                        && screenFp.equals(lastScreenFp)
+                        && ("tap".equals(lastOp) || "scroll".equals(lastOp)
+                                || "swipe".equals(lastOp))) {
+                    recoveryHint = "上一步操作后页面内容没有明显变化，请尝试其他控件、使用坐标点击、滚动查找或返回，避免重复无效点击。";
+                }
+
                 observation.put("installedPackages", AppScope.packages(this));
                 observation.put("availableApplications", AppScope.labels(this));
                 if (!recoveryHint.isEmpty()) {
@@ -396,8 +416,14 @@ public final class AssistantService extends Service {
                 publishState();
 
                 JSONObject action = mModel.nextAction(
-                        endpoint, modelName, key, mPrompt, observation, history);
+                        endpoint, modelName, key, mPrompt, observation, history,
+                        memory, mSteps + 1, maxSteps);
                 if (mGeneration.get() != run) return;
+
+                String memUpdate = action.optString("memory", "").trim();
+                if (!memUpdate.isEmpty()) {
+                    memory = clip(memUpdate, 600);
+                }
 
                 String op = action.getString("op");
                 String invalid = ActionPolicy.invalidTarget(action, observation);
@@ -408,10 +434,12 @@ public final class AssistantService extends Service {
                     invalid = "installation_not_verified";
                 }
                 if (!invalid.isEmpty()) {
+                    Log.w(TAG, "Step " + (mSteps + 1) + " rejected target: " + invalid
+                            + " op=" + op + " pkg=" + pkg);
                     if (++rejected > 3) throw new IllegalStateException("recognition_failed");
                     recoveryHint = "installation_not_verified".equals(invalid)
                             ? "下载不等于安装完成，请完成安装确认并在 installed_packages 中核实。"
-                            : "上次目标节点已失效，请重新选择当前 nodes 中的 ID 或使用坐标。";
+                            : "上次目标节点已失效或不可输入，请重新选择当前 nodes 中的合法 ID 或使用坐标。";
                     mCurrentAction = "页面变化，重新识别中…";
                     publishState();
                     continue;
@@ -424,6 +452,7 @@ public final class AssistantService extends Service {
                     mCompletedText = action.optString("summary", "任务已完成");
                     mUnfinishedText = "";
                     mCurrentAction = "任务完成";
+                    Log.i(TAG, "Task DONE in " + mSteps + " steps: " + clip(mCompletedText, 300));
                     saveCurrentToHistory();
                     updateNotification("后台任务已完成", mCompletedText);
                     publishState();
@@ -441,6 +470,7 @@ public final class AssistantService extends Service {
                     mNeedsIntervention = true;
                     mUnfinishedText = reason;
                     mCurrentAction = "等待本人介入";
+                    Log.i(TAG, "Task NEED_USER at step " + mSteps + ": " + clip(reason, 200));
                     saveCurrentToHistory();
                     updateNotification("需要本人介入", reason);
                     publishState();
@@ -478,10 +508,23 @@ public final class AssistantService extends Service {
                 rejected = 0;
                 handoffChecks = 0;
                 recoveryHint = "";
+                lastScreenFp = screenFp;
+                lastOp = op;
                 mSteps++;
+                Log.i(TAG, "Step " + mSteps + "/" + maxSteps + " pkg=" + pkg + " op=" + op
+                        + " desc=" + stepDesc + " via=" + actResult.optString("via", "")
+                        + (memory.isEmpty() ? "" : " mem=" + clip(memory, 120)));
+
+                String sig = op + "|" + pkg + "|" + stepDesc;
+                recentSigs.add(sig);
+                if (recentSigs.size() > 6) recentSigs.remove(0);
+                if (isLooping(recentSigs)) {
+                    recoveryHint = "检测到你正在重复相同操作或反复来回切换页面。请结合已收集笔记(memory)直接推进尚未完成的子任务；若所需信息已全部拿到，请立即返回 done 汇总结果。";
+                }
+
                 mStepLog.add(mSteps + ". [" + (mCurrentApp.isEmpty() ? "系统" : mCurrentApp)
                         + "] " + stepDesc);
-                if (history.length() >= 6) history.remove(0);
+                if (history.length() >= 12) history.remove(0);
                 history.put(ActionPolicy.record(action, actResult, observation));
                 saveCurrentToHistory();
                 publishState();
@@ -496,6 +539,7 @@ public final class AssistantService extends Service {
                 mNeedsIntervention = true;
                 mUnfinishedText = "已达到单次步数或时长上限，可直接接管当前页面";
                 mCurrentAction = "已暂停";
+                Log.w(TAG, "Task PAUSED at limit steps=" + mSteps + " mem=" + clip(memory, 160));
                 saveCurrentToHistory();
                 updateNotification("任务已暂停", mUnfinishedText);
                 publishState();
@@ -503,8 +547,43 @@ public final class AssistantService extends Service {
         } catch (Exception e) {
             if (mGeneration.get() != run) return;
             if (mDriver.isBlocked()) return;
-            markFailed(explainError(e.getMessage()));
+            markFailed(run, explainError(e.getMessage()));
         }
+    }
+
+    private static String screenFingerprint(String pkg, JSONArray nodes) {
+        StringBuilder sb = new StringBuilder(pkg == null ? "" : pkg).append('|');
+        if (nodes == null) return sb.append('0').toString();
+        sb.append(nodes.length());
+        int limit = Math.min(12, nodes.length());
+        for (int i = 0; i < limit; i++) {
+            JSONArray row = nodes.optJSONArray(i);
+            if (row == null) continue;
+            sb.append('|').append(row.optString(2, "")).append('#').append(row.optString(3, ""));
+        }
+        return sb.toString();
+    }
+
+    private static boolean isLooping(List<String> sigs) {
+        int n = sigs.size();
+        if (n < 3) return false;
+        String last = sigs.get(n - 1);
+        int sameCount = 0;
+        for (int i = Math.max(0, n - 4); i < n; i++) {
+            if (last.equals(sigs.get(i))) sameCount++;
+        }
+        if (sameCount >= 3) return true;
+        if (n >= 4 && last.equals(sigs.get(n - 3))
+                && sigs.get(n - 2).equals(sigs.get(n - 4))) {
+            return true;
+        }
+        return false;
+    }
+
+    private static String clip(String s, int maxLen) {
+        if (s == null) return "";
+        String clean = s.replace('\n', ' ').trim();
+        return clean.length() <= maxLen ? clean : clean.substring(0, maxLen) + "…";
     }
 
     private void handleCommand(String cmd, long run) {
@@ -528,7 +607,7 @@ public final class AssistantService extends Service {
                     break;
                 case "resume":
                     if (!mDriver.hasSession()) {
-                        markFailed("后台工作区已释放，请重新开始任务");
+                        markFailed(run, "后台工作区已释放，请重新开始任务");
                         return;
                     }
                     mDriver.resumeFromUserIntervention();
@@ -553,7 +632,7 @@ public final class AssistantService extends Service {
                     saveCurrentToHistory();
                     mDriver.handOverToMainDisplay();
                     publishState();
-                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    stopForegroundIfIdle(run);
                     break;
                 case "discard":
                     mState = "discarded";
@@ -562,17 +641,18 @@ public final class AssistantService extends Service {
                     saveCurrentToHistory();
                     mDriver.closeSession();
                     publishState();
-                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    stopForegroundIfIdle(run);
                     break;
                 default:
                     Log.w(TAG, "Unknown command: " + cmd);
             }
         } catch (Exception e) {
-            markFailed(explainError(e.getMessage()));
+            markFailed(run, explainError(e.getMessage()));
         }
     }
 
-    private void markFailed(String reason) {
+    private void markFailed(long run, String reason) {
+        Log.e(TAG, "Task FAILED: " + reason);
         if (mDriver.hasSession()) {
             mDriver.pauseForUserIntervention();
         }
@@ -583,9 +663,19 @@ public final class AssistantService extends Service {
         saveCurrentToHistory();
         publishState();
         if (!mDriver.hasSession()) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopForegroundIfIdle(run);
         } else {
             updateNotification("任务已停止", reason);
+        }
+    }
+
+    private void stopForegroundIfIdle(long run) {
+        if (mGeneration.get() == run && !mDriver.hasSession()) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            int sid = mLastStartId;
+            if (sid >= 0) {
+                stopSelfResult(sid);
+            }
         }
     }
 

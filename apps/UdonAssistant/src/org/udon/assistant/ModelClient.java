@@ -66,7 +66,8 @@ final class ModelClient {
 
     /** Produces one JSON UI action per turn for the ComputerControl hidden virtual display. */
     JSONObject nextAction(String endpoint, String model, String key, String task,
-            JSONObject observation, JSONArray history) throws Exception {
+            JSONObject observation, JSONArray history, String memory, int step, int maxSteps)
+            throws Exception {
         long run = mCancellations.get();
         validate(endpoint, model);
         String systemPrompt = "你在 Android 17 ComputerControl 独立隐藏虚拟屏完成用户任务。"
@@ -80,17 +81,28 @@ final class ModelClient {
                 + "{\"op\":\"scroll\",\"id\":7,\"direction\":\"down\"}、"
                 + "{\"op\":\"back\"}、{\"op\":\"enter\"}、{\"op\":\"wait\",\"ms\":500}、"
                 + "{\"op\":\"launch\",\"package\":\"com.android.settings\"}、"
-                + "{\"op\":\"done\",\"summary\":\"清晰的结果说明\"}、"
+                + "{\"op\":\"done\",\"summary\":\"清晰完整的结果说明\"}、"
                 + "{\"op\":\"need_user\",\"summary\":\"需要本人处理的原因（如登录、密码、验证码、指纹、支付）\"}。"
+                + "可在任意操作 JSON 中附带可选字段 \"memory\":\"已收集的关键信息与剩余步骤\"，系统会持久化并在后续每步回传，避免多页或跨应用切换后遗忘已读数据。"
+                + "一旦已收集到用户要求的全部信息或完成全部操作，请立即返回 done 并给出准确完整的 summary，严禁重复进入已查看过的页面。"
+                + "需要搜索时可点击搜索框并用 type（设 submit:true）输入关键词；若结果已在画面中直接读取或点击。跨应用请直接用 launch 切换目标包名（参考 availableApplications）。"
                 + "nodes 行格式为 [id,类,文字,资源ID,[左,上,右,下],flags]，flags 1可点、2可长按、4可输入、8可滚动。"
-                + "ID 只属于当前观察，严禁复用历史 ID；若控件树为空则根据截图和原始屏幕尺寸使用坐标。"
+                + "ID 只属于当前观察，严禁复用历史 ID；若控件树为空或点击未生效请根据截图和原始屏幕尺寸使用坐标。"
                 + "安装任务的 done 必须包含 installed_packages:[\"目标包名\"] 且已在 installedPackages 中核实。";
 
         JSONObject metadata = new JSONObject(observation.toString());
         metadata.remove("jpeg_b64");
+        StringBuilder userText = new StringBuilder();
+        userText.append("用户任务：").append(task)
+                .append("\n进度：第 ").append(step).append('/').append(maxSteps).append(" 步");
+        if (memory != null && !memory.isEmpty()) {
+            userText.append("\n已收集笔记(memory)：").append(memory);
+        }
+        userText.append("\n最近操作：").append(history)
+                .append("\n当前观察：").append(metadata);
         JSONArray content = new JSONArray().put(ActionPolicy.obj(
                 "type", "text",
-                "text", "用户任务：" + task + "\n最近操作：" + history + "\n当前观察：" + metadata));
+                "text", userText.toString()));
         String jpeg = observation.optString("jpeg_b64", "");
         if (!jpeg.isEmpty()) {
             content.put(ActionPolicy.obj("type", "image_url", "image_url",

@@ -50,6 +50,7 @@ final class ActionPolicy {
     static JSONObject record(JSONObject action, JSONObject result, JSONObject observation)
             throws Exception {
         JSONObject safeAction = new JSONObject(action.toString());
+        safeAction.remove("memory");
         if (safeAction.has("id")) {
             JSONArray row = target(observation, safeAction.optInt("id", -1));
             safeAction.remove("id");

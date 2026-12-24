@@ -39,18 +39,23 @@ final class AppScope {
             {"微博", "com.sina.weibo"},
             {"设置", "com.android.settings"},
             {"settings", "com.android.settings"},
-            {"浏览器", "com.android.chrome"},
+            {"浏览器", "com.android.chrome", "org.lineageos.jelly", "com.android.browser"},
             {"chrome", "com.android.chrome"},
-            {"日历", "com.google.android.calendar"},
-            {"计算器", "com.google.android.calculator"},
-            {"时钟", "com.google.android.deskclock"},
-            {"闹钟", "com.google.android.deskclock"},
-            {"文件", "com.android.documentsui"},
-            {"相册", "com.google.android.apps.photos"},
-            {"照片", "com.google.android.apps.photos"},
-            {"联系人", "com.google.android.contacts"},
-            {"短信", "com.google.android.apps.messaging"},
-            {"电话", "com.google.android.dialer"},
+            {"日历", "com.google.android.calendar", "org.lineageos.etar", "com.android.calendar"},
+            {"计算器", "com.android.calculator2", "com.google.android.calculator"},
+            {"calculator", "com.android.calculator2", "com.google.android.calculator"},
+            {"时钟", "com.android.deskclock", "com.google.android.deskclock"},
+            {"闹钟", "com.android.deskclock", "com.google.android.deskclock"},
+            {"文件", "com.android.documentsui", "com.google.android.documentsui"},
+            {"files", "com.android.documentsui", "com.google.android.documentsui"},
+            {"相册", "com.google.android.apps.photos", "org.lineageos.glimpse", "com.android.gallery3d"},
+            {"照片", "com.google.android.apps.photos", "org.lineageos.glimpse", "com.android.gallery3d"},
+            {"联系人", "com.google.android.contacts", "com.android.contacts"},
+            {"短信", "com.google.android.apps.messaging", "com.android.messaging"},
+            {"电话", "com.google.android.dialer", "com.android.dialer"},
+            {"相机", "org.lineageos.aperture", "com.android.camera2"},
+            {"录音", "org.lineageos.recorder"},
+            {"音乐", "org.lineageos.twelve"},
             {"商店", "com.android.vending"},
             {"play", "com.android.vending"},
     };
@@ -80,35 +85,47 @@ final class AppScope {
         return result;
     }
 
-    /** Suggests the best initial launchable package from user task text, or "" if ambiguous. */
+    /** Suggests the earliest-mentioned launchable package from user task text, or "" if none. */
     static String suggestPackage(Context context, String task) {
         if (task == null || task.trim().isEmpty()) return "";
         String lower = task.toLowerCase(Locale.ROOT);
         LinkedHashMap<String, String> apps = launchers(context);
 
-        for (String[] pair : ALIASES) {
-            if (lower.contains(pair[0]) && apps.containsKey(pair[1])) {
-                return pair[1];
+        String bestPkg = "";
+        int bestPos = Integer.MAX_VALUE;
+        int bestLen = 0;
+
+        for (String[] entry : ALIASES) {
+            String key = entry[0];
+            int pos = lower.indexOf(key);
+            if (pos < 0) continue;
+            String matchedPkg = "";
+            for (int i = 1; i < entry.length; i++) {
+                if (apps.containsKey(entry[i])) {
+                    matchedPkg = entry[i];
+                    break;
+                }
+            }
+            if (matchedPkg.isEmpty()) continue;
+            if (pos < bestPos || (pos == bestPos && key.length() > bestLen)) {
+                bestPos = pos;
+                bestLen = key.length();
+                bestPkg = matchedPkg;
             }
         }
 
-        String bestPkg = "";
-        int bestLen = 0;
-        boolean ambiguous = false;
         for (Map.Entry<String, String> entry : apps.entrySet()) {
             String label = entry.getValue().trim();
             if (label.length() < 2) continue;
-            if (lower.contains(label.toLowerCase(Locale.ROOT))) {
-                if (label.length() > bestLen) {
-                    bestPkg = entry.getKey();
-                    bestLen = label.length();
-                    ambiguous = false;
-                } else if (label.length() == bestLen && !bestPkg.equals(entry.getKey())) {
-                    ambiguous = true;
-                }
+            int pos = lower.indexOf(label.toLowerCase(Locale.ROOT));
+            if (pos < 0) continue;
+            if (pos < bestPos || (pos == bestPos && label.length() > bestLen)) {
+                bestPos = pos;
+                bestLen = label.length();
+                bestPkg = entry.getKey();
             }
         }
-        return ambiguous ? "" : bestPkg;
+        return bestPkg;
     }
 
     static String resolveFirstPackage(Context context, String preferredOrTask) {
