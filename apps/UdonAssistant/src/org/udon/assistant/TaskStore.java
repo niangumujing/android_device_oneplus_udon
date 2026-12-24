@@ -102,6 +102,18 @@ final class TaskStore {
                 .getString("model", "");
     }
 
+    /** 0 = follow system, 1 = light (Warm Porcelain), 2 = dark (Matte Obsidian). */
+    static int getThemeMode(Context context) {
+        return context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE)
+                .getInt("theme_mode", 0);
+    }
+
+    static void setThemeMode(Context context, int mode) {
+        context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()
+                .putInt("theme_mode", mode)
+                .apply();
+    }
+
     static void saveModelConfig(Context context, String endpoint, String model, String apiKey)
             throws Exception {
         context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()
