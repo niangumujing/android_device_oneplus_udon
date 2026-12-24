@@ -69,7 +69,11 @@ PRODUCT_PACKAGES += \
     OPlusSettingsResTarget \
     OPlusSettingsProviderResTarget \
     OPlusSystemUIResTarget \
+    UdonGoogleAppsOverlay \
     UdonWallpaperOverlay
+
+# Prebuilt Google suite & Gboard replacements (vendor/udon/googleapps)
+$(call inherit-product-if-exists, vendor/udon/googleapps/googleapps.mk)
 
 $(call inherit-product-if-exists, vendor/oplus/camera/opluscamera.mk)
 

@@ -14,6 +14,9 @@ $(call inherit-product, device/oneplus/udon/device.mk)
 # Inherit some common Lineage stuff.
 $(call inherit-product, vendor/lineage/config/common_full_phone.mk)
 
+# Inherit MindTheGapps core GMS (arm64, Android 17 / CinnamonBun).
+$(call inherit-product-if-exists, vendor/gapps/arm64/arm64-vendor.mk)
+
 PRODUCT_NAME := lineage_udon
 PRODUCT_DEVICE := udon
 PRODUCT_MANUFACTURER := OnePlus
