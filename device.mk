@@ -27,6 +27,7 @@ PRODUCT_PACKAGES += \
     tri-state-key-calibrate
 
 # Boot animation
+TARGET_BOOTANIMATION := $(LOCAL_PATH)/bootanimation/bootanimation.zip
 TARGET_SCREEN_HEIGHT := 2772
 TARGET_SCREEN_WIDTH := 1240
 
@@ -54,6 +55,10 @@ PRODUCT_COPY_FILES += \
 PRODUCT_PACKAGES += \
     android.hardware.ir-service.oplus
 
+# ComputerControl extension library (MirrorView & session extensions)
+PRODUCT_PACKAGES += \
+    com.android.extensions.computercontrol
+
 # Overlays
 DEVICE_PACKAGE_OVERLAYS += \
     $(LOCAL_PATH)/overlay-lineage
@@ -63,7 +68,8 @@ PRODUCT_PACKAGES += \
     OPlusFrameworksResTarget \
     OPlusSettingsResTarget \
     OPlusSettingsProviderResTarget \
-    OPlusSystemUIResTarget
+    OPlusSystemUIResTarget \
+    UdonWallpaperOverlay
 
 $(call inherit-product-if-exists, vendor/oplus/camera/opluscamera.mk)
 
