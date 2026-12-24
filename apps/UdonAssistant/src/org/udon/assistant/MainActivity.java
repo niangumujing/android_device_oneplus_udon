@@ -11,6 +11,7 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -19,6 +20,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.animation.DecelerateInterpolator;
@@ -336,18 +338,16 @@ public final class MainActivity extends Activity implements AssistantService.Sta
     private View buildMainStage() {
         FrameLayout stage = new FrameLayout(this);
 
-        // 1. Minimalist Editorial Welcome Screen
+        // 1. Minimalist Editorial Welcome Screen with big cute chibi character avatar
         mWelcomeView = new LinearLayout(this);
         mWelcomeView.setOrientation(LinearLayout.VERTICAL);
         mWelcomeView.setGravity(Gravity.CENTER);
-        mWelcomeView.setPadding(dp(32), dp(12), dp(32), dp(64));
+        mWelcomeView.setPadding(dp(32), dp(12), dp(32), dp(52));
 
-        ImageView brandMark = new ImageView(this);
-        brandMark.setImageResource(R.drawable.ic_brand_mark);
-        brandMark.setImageTintList(ColorStateList.valueOf(cAccent));
-        LinearLayout.LayoutParams bmLp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        bmLp.bottomMargin = dp(20);
-        mWelcomeView.addView(brandMark, bmLp);
+        View heroAvatar = chibiAvatar(dp(136), true);
+        LinearLayout.LayoutParams bmLp = new LinearLayout.LayoutParams(dp(136), dp(136));
+        bmLp.bottomMargin = dp(22);
+        mWelcomeView.addView(heroAvatar, bmLp);
 
         TextView heading = new TextView(this);
         heading.setText("有什么可以帮你？");
@@ -406,12 +406,10 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         assistHeader.setOrientation(LinearLayout.HORIZONTAL);
         assistHeader.setGravity(Gravity.CENTER_VERTICAL);
 
-        mAssistMark = new ImageView(this);
-        mAssistMark.setImageResource(R.drawable.ic_brand_mark);
-        mAssistMark.setImageTintList(ColorStateList.valueOf(cAccent));
-        LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(dp(20), dp(20));
-        amLp.rightMargin = dp(9);
-        assistHeader.addView(mAssistMark, amLp);
+        View assistAvatar = chibiAvatar(dp(28), false);
+        LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        amLp.rightMargin = dp(10);
+        assistHeader.addView(assistAvatar, amLp);
 
         mAssistStatusDot = new View(this);
         mAssistStatusDot.setBackground(circle(cGreen));
@@ -665,10 +663,8 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        ImageView mark = new ImageView(this);
-        mark.setImageResource(R.drawable.ic_brand_mark);
-        mark.setImageTintList(ColorStateList.valueOf(cAccent));
-        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+        View mark = chibiAvatar(dp(34), false);
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(34), dp(34));
         mLp.rightMargin = dp(10);
         header.addView(mark, mLp);
 
@@ -1410,6 +1406,31 @@ public final class MainActivity extends Activity implements AssistantService.Sta
     }
 
     // ---- Clean Swiss-Minimalist UI primitives ----
+
+    /** Clean circular chibi character avatar with whisper-thin neutral frame (no neon glow). */
+    private View chibiAvatar(int sizePx, boolean elevated) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackground(roundRect(cSurface, cHairline, sizePx / 2));
+        int pad = elevated ? dp(3) : dp(1);
+        frame.setPadding(pad, pad, pad, pad);
+        if (elevated) {
+            frame.setElevation(mIsDark ? dp(4) : dp(8));
+        }
+
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(R.drawable.udon_chibi_avatar);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        iv.setClipToOutline(true);
+        iv.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        frame.addView(iv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return frame;
+    }
 
     private ImageView iconButton(int resId, int tint, String desc) {
         ImageView iv = new ImageView(this);
