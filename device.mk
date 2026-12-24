@@ -55,9 +55,10 @@ PRODUCT_COPY_FILES += \
 PRODUCT_PACKAGES += \
     android.hardware.ir-service.oplus
 
-# ComputerControl extension library (MirrorView & session extensions)
+# ComputerControl extension library & unified system AI assistant (org.udon.assistant)
 PRODUCT_PACKAGES += \
-    com.android.extensions.computercontrol
+    com.android.extensions.computercontrol \
+    UdonAssistant
 
 # Overlays
 DEVICE_PACKAGE_OVERLAYS += \

@@ -1,0 +1,214 @@
+package org.udon.assistant;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/** Persistent local storage for model config, task history (F5), and favorites (F6). */
+final class TaskStore {
+    private static final String MODEL_PREFS = "assistant_model";
+    private static final String DATA_PREFS = "assistant_records";
+    private static final String KEY_HISTORY = "history_json";
+    private static final String KEY_FAVORITES = "favorites_json";
+    private static final int MAX_HISTORY = 100;
+
+    static final class TaskRecord {
+        final String id;
+        final String mode; // "task" or "chat" or "open"
+        final String prompt;
+        String state; // running, paused, blocked, completed, handed_off, discarded, failed
+        String currentApp;
+        String completed;
+        String unfinished;
+        int steps;
+        final long createdAt;
+
+        TaskRecord(String id, String mode, String prompt, String state, String currentApp,
+                String completed, String unfinished, int steps, long createdAt) {
+            this.id = id;
+            this.mode = mode;
+            this.prompt = prompt;
+            this.state = state;
+            this.currentApp = currentApp;
+            this.completed = completed;
+            this.unfinished = unfinished;
+            this.steps = steps;
+            this.createdAt = createdAt;
+        }
+
+        JSONObject toJson() throws Exception {
+            return ActionPolicy.obj(
+                    "id", id,
+                    "mode", mode,
+                    "prompt", prompt,
+                    "state", state,
+                    "currentApp", currentApp,
+                    "completed", completed,
+                    "unfinished", unfinished,
+                    "steps", steps,
+                    "createdAt", createdAt);
+        }
+
+        static TaskRecord fromJson(JSONObject o) {
+            return new TaskRecord(
+                    o.optString("id", UUID.randomUUID().toString()),
+                    o.optString("mode", "task"),
+                    o.optString("prompt", ""),
+                    o.optString("state", "completed"),
+                    o.optString("currentApp", ""),
+                    o.optString("completed", ""),
+                    o.optString("unfinished", ""),
+                    o.optInt("steps", 0),
+                    o.optLong("createdAt", System.currentTimeMillis()));
+        }
+    }
+
+    static final class FavoriteRecord {
+        final String id;
+        final String prompt;
+        final long createdAt;
+
+        FavoriteRecord(String id, String prompt, long createdAt) {
+            this.id = id;
+            this.prompt = prompt;
+            this.createdAt = createdAt;
+        }
+
+        JSONObject toJson() throws Exception {
+            return ActionPolicy.obj("id", id, "prompt", prompt, "createdAt", createdAt);
+        }
+
+        static FavoriteRecord fromJson(JSONObject o) {
+            return new FavoriteRecord(
+                    o.optString("id", UUID.randomUUID().toString()),
+                    o.optString("prompt", ""),
+                    o.optLong("createdAt", System.currentTimeMillis()));
+        }
+    }
+
+    static String getEndpoint(Context context) {
+        return context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE)
+                .getString("endpoint", "");
+    }
+
+    static String getModel(Context context) {
+        return context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE)
+                .getString("model", "");
+    }
+
+    static void saveModelConfig(Context context, String endpoint, String model, String apiKey)
+            throws Exception {
+        context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("endpoint", endpoint == null ? "" : endpoint.trim())
+                .putString("model", model == null ? "" : model.trim())
+                .apply();
+        if (apiKey != null && !apiKey.trim().isEmpty()) {
+            Credentials.save(context, apiKey.trim());
+        }
+    }
+
+    static synchronized List<TaskRecord> loadHistory(Context context) {
+        List<TaskRecord> out = new ArrayList<>();
+        String raw = context.getSharedPreferences(DATA_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_HISTORY, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                out.add(TaskRecord.fromJson(arr.getJSONObject(i)));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static synchronized void upsertHistory(Context context, TaskRecord record) {
+        List<TaskRecord> list = loadHistory(context);
+        int existing = -1;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id.equals(record.id)) {
+                existing = i;
+                break;
+            }
+        }
+        if (existing >= 0) {
+            list.set(existing, record);
+        } else {
+            list.add(0, record);
+            while (list.size() > MAX_HISTORY) {
+                list.remove(list.size() - 1);
+            }
+        }
+        writeHistory(context, list);
+    }
+
+    static synchronized void deleteHistory(Context context, String id) {
+        List<TaskRecord> list = loadHistory(context);
+        list.removeIf(item -> item.id.equals(id));
+        writeHistory(context, list);
+    }
+
+    private static void writeHistory(Context context, List<TaskRecord> list) {
+        JSONArray arr = new JSONArray();
+        for (TaskRecord r : list) {
+            try {
+                arr.put(r.toJson());
+            } catch (Exception ignored) {
+            }
+        }
+        context.getSharedPreferences(DATA_PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_HISTORY, arr.toString())
+                .apply();
+    }
+
+    static synchronized List<FavoriteRecord> loadFavorites(Context context) {
+        List<FavoriteRecord> out = new ArrayList<>();
+        String raw = context.getSharedPreferences(DATA_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_FAVORITES, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                out.add(FavoriteRecord.fromJson(arr.getJSONObject(i)));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static synchronized boolean saveFavorite(Context context, String prompt) {
+        String trimmed = prompt == null ? "" : prompt.trim();
+        if (trimmed.isEmpty()) return false;
+        List<FavoriteRecord> list = loadFavorites(context);
+        for (FavoriteRecord f : list) {
+            if (f.prompt.equals(trimmed)) return false;
+        }
+        list.add(0, new FavoriteRecord(UUID.randomUUID().toString(), trimmed,
+                System.currentTimeMillis()));
+        writeFavorites(context, list);
+        return true;
+    }
+
+    static synchronized void deleteFavorite(Context context, String id) {
+        List<FavoriteRecord> list = loadFavorites(context);
+        list.removeIf(f -> f.id.equals(id));
+        writeFavorites(context, list);
+    }
+
+    private static void writeFavorites(Context context, List<FavoriteRecord> list) {
+        JSONArray arr = new JSONArray();
+        for (FavoriteRecord f : list) {
+            try {
+                arr.put(f.toJson());
+            } catch (Exception ignored) {
+            }
+        }
+        context.getSharedPreferences(DATA_PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_FAVORITES, arr.toString())
+                .apply();
+    }
+}
