@@ -963,4 +963,10 @@
         <item>98</item>   <!-- <item>sensorRadius</item> -->
     </integer-array>
 
+    <!-- Pre-installed platform-signed AI agents authorized for Android 17 ComputerControl -->
+    <string-array name="config_computerControlTrustedPlatformAgents" translatable="false">
+        <item>org.udon.ai</item>
+        <item>org.udon.assistant</item>
+    </string-array>
+
 </resources>
