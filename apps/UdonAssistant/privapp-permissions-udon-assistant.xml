@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="org.udon.assistant">
+        <permission name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+    </privapp-permissions>
+
+    <signature-permissions package="org.udon.assistant">
+        <permission name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+    </signature-permissions>
+</permissions>

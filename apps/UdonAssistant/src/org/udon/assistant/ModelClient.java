@@ -76,16 +76,17 @@ final class ModelClient {
                 + "允许操作："
                 + "{\"op\":\"tap\",\"id\":7} 或 {\"op\":\"tap\",\"x\":100,\"y\":200}、"
                 + "{\"op\":\"long_tap\",\"id\":7}、"
-                + "{\"op\":\"type\",\"id\":7,\"text\":\"文字\",\"submit\":false}（支持直接中文输入，不干扰主屏输入法）、"
+                + "{\"op\":\"type\",\"id\":7,\"text\":\"文字\",\"submit\":false} 或 {\"op\":\"type\",\"x\":500,\"y\":150,\"text\":\"文字\",\"submit\":true} 或 {\"op\":\"type\",\"text\":\"文字\",\"submit\":true}（支持无节点树时按坐标或向当前聚焦框直接输入中文，不干扰主屏输入法）、"
                 + "{\"op\":\"swipe\",\"x1\":500,\"y1\":1800,\"x2\":500,\"y2\":600,\"ms\":300}、"
                 + "{\"op\":\"scroll\",\"id\":7,\"direction\":\"down\"}、"
                 + "{\"op\":\"back\"}、{\"op\":\"enter\"}、{\"op\":\"wait\",\"ms\":500}、"
                 + "{\"op\":\"launch\",\"package\":\"com.android.settings\"}、"
                 + "{\"op\":\"done\",\"summary\":\"清晰完整的结果说明\"}、"
                 + "{\"op\":\"need_user\",\"summary\":\"需要本人处理的原因（如登录、密码、验证码、指纹、支付）\"}。"
-                + "可在任意操作 JSON 中附带可选字段 \"memory\":\"已收集的关键信息与剩余步骤\"，系统会持久化并在后续每步回传，避免多页或跨应用切换后遗忘已读数据。"
+                + "可在任意操作 JSON 中附带可选字段 \"memory\"（简短笔记，记录已查到的全部关键数据和剩余步骤）；注意每次输出 memory 会覆盖旧值，因此务必完整保留此前已收集的全部数值/事实，绝不丢弃。"
                 + "一旦已收集到用户要求的全部信息或完成全部操作，请立即返回 done 并给出准确完整的 summary，严禁重复进入已查看过的页面。"
                 + "需要搜索时可点击搜索框并用 type（设 submit:true）输入关键词；若结果已在画面中直接读取或点击。跨应用请直接用 launch 切换目标包名（参考 availableApplications）。"
+                + "若浏览器出现“未连接到互联网/无网络”横幅但网页实际可加载，请忽略该误报提示并直接在地址栏访问网址或搜索（例如 https://m.baidu.com/s?wd=关键词），不要去设置修改网络。"
                 + "nodes 行格式为 [id,类,文字,资源ID,[左,上,右,下],flags]，flags 1可点、2可长按、4可输入、8可滚动。"
                 + "ID 只属于当前观察，严禁复用历史 ID；若控件树为空或点击未生效请根据截图和原始屏幕尺寸使用坐标。"
                 + "安装任务的 done 必须包含 installed_packages:[\"目标包名\"] 且已在 installedPackages 中核实。";
@@ -116,11 +117,41 @@ final class ModelClient {
                 "model", model.trim(),
                 "messages", messages,
                 "response_format", ActionPolicy.obj("type", "json_object"),
-                "max_tokens", 800);
+                "max_tokens", 1024);
 
-        for (int attempt = 0; attempt < 2; attempt++) {
+        boolean droppedImage = false;
+        for (int attempt = 0; attempt < 3; attempt++) {
             active(run);
-            String response = request(endpoint.trim(), key, body, run);
+            String response;
+            try {
+                response = request(endpoint.trim(), key, body, run);
+            } catch (IllegalStateException httpErr) {
+                String msg = String.valueOf(httpErr.getMessage());
+                if (!droppedImage && msg.startsWith("model_http_400_inspection")
+                        && content.length() > 1) {
+                    // Some providers (e.g. Aliyun MaaS) occasionally false-positive on UI
+                    // screenshots; retry the same turn using the Accessibility tree text only.
+                    android.util.Log.w("UdonModelClient",
+                            "data_inspection_failed on vision turn; retrying text-only");
+                    droppedImage = true;
+                    JSONArray textOnly = new JSONArray().put(content.get(0));
+                    JSONArray retryMsgs = new JSONArray()
+                            .put(ActionPolicy.obj("role", "system", "content", systemPrompt))
+                            .put(ActionPolicy.obj("role", "user", "content", textOnly));
+                    body = ActionPolicy.obj(
+                            "model", model.trim(),
+                            "messages", retryMsgs,
+                            "response_format", ActionPolicy.obj("type", "json_object"),
+                            "max_tokens", 1024);
+                    continue;
+                }
+                if ((msg.equals("model_http_429") || msg.startsWith("model_http_5"))
+                        && attempt < 2) {
+                    android.os.SystemClock.sleep(1500);
+                    continue;
+                }
+                throw httpErr;
+            }
             active(run);
             try {
                 JSONObject json = new JSONObject(response);
@@ -205,9 +236,17 @@ final class ModelClient {
 
     private static JSONObject parseAction(String text) throws JSONException {
         text = text.trim();
-        if (text.startsWith("```json\n") || text.startsWith("```\n")) {
-            if (!text.endsWith("```")) throw new JSONException("invalid action");
-            text = text.substring(text.indexOf('\n') + 1, text.length() - 3).trim();
+        if (text.startsWith("```")) {
+            int nl = text.indexOf('\n');
+            int endFence = text.lastIndexOf("```");
+            if (nl >= 0 && endFence > nl) {
+                text = text.substring(nl + 1, endFence).trim();
+            }
+        }
+        int firstBrace = text.indexOf('{');
+        int lastBrace = text.lastIndexOf('}');
+        if (firstBrace > 0 && lastBrace > firstBrace) {
+            text = text.substring(firstBrace, lastBrace + 1).trim();
         }
         JSONTokener tokens = new JSONTokener(text);
         Object value = tokens.nextValue();
@@ -253,7 +292,22 @@ final class ModelClient {
                 out.write(payload);
             }
             int status = c.getResponseCode();
-            if (status != 200) throw new IllegalStateException("model_http_" + status);
+            if (status != 200) {
+                String errBody = "";
+                try (InputStream es = c.getErrorStream()) {
+                    if (es != null) {
+                        byte[] eb = new byte[512];
+                        int n = es.read(eb);
+                        if (n > 0) errBody = new String(eb, 0, n, StandardCharsets.UTF_8);
+                    }
+                } catch (Throwable ignored) {
+                }
+                android.util.Log.w("UdonModelClient", "HTTP " + status + " body=" + errBody);
+                if (status == 400 && errBody.contains("data_inspection_failed")) {
+                    throw new IllegalStateException("model_http_400_inspection");
+                }
+                throw new IllegalStateException("model_http_" + status);
+            }
             ByteArrayOutputStream response = new ByteArrayOutputStream();
             try (InputStream input = c.getInputStream()) {
                 byte[] buf = new byte[8192];

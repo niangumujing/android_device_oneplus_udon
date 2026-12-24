@@ -35,7 +35,8 @@ final class ActionPolicy {
 
     static String invalidTarget(JSONObject action, JSONObject observation) {
         String op = action.optString("op");
-        if (op.equals("type") || (op.equals("tap") && action.has("id"))
+        if ((op.equals("type") && action.has("id"))
+                || (op.equals("tap") && action.has("id"))
                 || (op.equals("long_tap") && action.has("id"))
                 || (op.equals("scroll") && action.has("id"))) {
             JSONArray row = target(observation, action.optInt("id", -1));

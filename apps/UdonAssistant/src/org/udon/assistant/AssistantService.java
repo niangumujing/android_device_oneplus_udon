@@ -194,6 +194,7 @@ public final class AssistantService extends Service {
 
             @Override
             public void onSessionClosed(int closeReason) {
+                Log.i(TAG, "Task CLOSED reason=" + closeReason + " state=" + mState);
                 if ("running".equals(mState) || "paused".equals(mState) || "blocked".equals(mState)) {
                     mGeneration.incrementAndGet();
                     mModel.cancel();
@@ -203,12 +204,16 @@ public final class AssistantService extends Service {
                     } else if (closeReason == ComputerControlSession.CLOSE_REASON_SESSION_TIMED_OUT) {
                         mState = "failed";
                         mUnfinishedText = "后台会话超时已自动关闭";
+                    } else if (closeReason == ComputerControlSession.CLOSE_REASON_SESSION_EMPTY) {
+                        mState = "failed";
+                        mUnfinishedText = "后台应用已退出，会话自动关闭";
                     } else if (!"handed_off".equals(mState) && !"discarded".equals(mState)) {
                         mState = "completed".equals(mState) ? "completed" : "discarded";
                     }
                     mNeedsIntervention = false;
                     saveCurrentToHistory();
                     publishState();
+                    stopForeground(STOP_FOREGROUND_REMOVE);
                 }
             }
         });
@@ -511,7 +516,9 @@ public final class AssistantService extends Service {
                 lastScreenFp = screenFp;
                 lastOp = op;
                 mSteps++;
-                Log.i(TAG, "Step " + mSteps + "/" + maxSteps + " pkg=" + pkg + " op=" + op
+                Log.i(TAG, "Step " + mSteps + "/" + maxSteps + " pkg=" + pkg
+                        + " nodes=" + (nodes == null ? 0 : nodes.length())
+                        + " op=" + op
                         + " desc=" + stepDesc + " via=" + actResult.optString("via", "")
                         + (memory.isEmpty() ? "" : " mem=" + clip(memory, 120)));
 

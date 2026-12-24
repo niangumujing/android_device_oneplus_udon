@@ -11,7 +11,16 @@ android_app {
     certificate: "platform",
     privileged: true,
     system_ext_specific: true,
+    required: ["privapp_allowlist_org.udon.assistant"],
     optimize: {
         enabled: false,
     },
+}
+
+prebuilt_etc {
+    name: "privapp_allowlist_org.udon.assistant",
+    system_ext_specific: true,
+    sub_dir: "permissions",
+    src: "privapp-permissions-udon-assistant.xml",
+    filename_from_src: true,
 }

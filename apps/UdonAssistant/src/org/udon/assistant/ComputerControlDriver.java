@@ -63,6 +63,7 @@ final class ComputerControlDriver {
     private volatile String mBlockingPackage = "";
     private volatile String mCurrentPackage = "";
     private volatile int mHandedOffTaskId = -1;
+    private volatile boolean mRebindingProxy = false;
     private volatile CountDownLatch mStabilityLatch = new CountDownLatch(0);
     private volatile CountDownLatch mLastCloseLatch = new CountDownLatch(0);
 
@@ -202,6 +203,7 @@ final class ComputerControlDriver {
             @Override
             public void onBlocked(int reason, String blockingPackage) {
                 mActive = false;
+                if (mRebindingProxy) return;
                 mBlocked = true;
                 mBlockReason = reason;
                 mBlockingPackage = blockingPackage == null ? "" : blockingPackage;
@@ -252,6 +254,30 @@ final class ComputerControlDriver {
 
         if (initialPackage != null && !initialPackage.isEmpty()) {
             launchPackage(initialPackage);
+        }
+
+        // Work around AOSP race where early onActive() may fire before mAccessibilityProxy
+        // is initialized inside ComputerControlSession's constructor: if no windows are visible
+        // to the proxy yet, bounce Blocked -> Active once so registerDisplayProxy() re-runs.
+        List<AccessibilityWindowInfo> initialWindows = createdSession.getAccessibilityWindows();
+        if (initialWindows == null || initialWindows.isEmpty()) {
+            Log.w(TAG, "AccessibilityDisplayProxy returned 0 windows after launch; re-registering via unblock bounce");
+            mRebindingProxy = true;
+            try {
+                createdSession.notifyBlocked();
+                SystemClock.sleep(200);
+                createdSession.requestUnblock();
+                long bounceDeadline = SystemClock.uptimeMillis() + 3000;
+                while (SystemClock.uptimeMillis() < bounceDeadline && !mActive) {
+                    SystemClock.sleep(50);
+                }
+            } finally {
+                mRebindingProxy = false;
+            }
+            SystemClock.sleep(250);
+            List<AccessibilityWindowInfo> afterBounce = createdSession.getAccessibilityWindows();
+            Log.i(TAG, "After proxy bounce windows="
+                    + (afterBounce == null ? 0 : afterBounce.size()));
         }
     }
 
@@ -337,6 +363,7 @@ final class ComputerControlDriver {
                     node.getBoundsInScreen(b);
                     if (node.isClickable() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                         via = "a11y_click";
+                        SystemClock.sleep(220);
                     } else {
                         session.tap(clamp(b.centerX(), size.getWidth()),
                                 clamp(b.centerY(), size.getHeight()));
@@ -406,29 +433,51 @@ final class ComputerControlDriver {
                 break;
             }
             case "type": {
-                AccessibilityNodeInfo node = mTree.node(action.getInt("id"), epoch);
-                if (node.isPassword()) {
-                    throw new IllegalStateException("password_requires_handoff");
-                }
                 String text = action.getString("text");
                 if (text.length() > 4096) throw new IllegalArgumentException("text_too_long");
                 boolean submit = action.optBoolean("submit", false);
+                boolean isBrowser = "com.android.chrome".equals(mCurrentPackage)
+                        || "org.lineageos.jelly".equals(mCurrentPackage)
+                        || "com.android.browser".equals(mCurrentPackage);
 
-                // Focus the text field on the virtual display so IRemoteComputerControlInputConnection binds.
-                Rect b = new Rect();
-                node.getBoundsInScreen(b);
-                if (!node.isFocused()) {
-                    session.tap(clamp(b.centerX(), size.getWidth()),
-                            clamp(b.centerY(), size.getHeight()));
-                    SystemClock.sleep(220);
+                AccessibilityNodeInfo node = null;
+                boolean hasExistingText = false;
+                if (action.has("id")) {
+                    node = mTree.node(action.getInt("id"), epoch);
+                    if (node.isPassword()) {
+                        throw new IllegalStateException("password_requires_handoff");
+                    }
+                    CharSequence existing = node.getText();
+                    CharSequence hint = node.getHintText();
+                    String existingStr = existing == null ? "" : existing.toString();
+                    String hintStr = hint == null ? "" : hint.toString();
+                    hasExistingText = !existingStr.isEmpty() && !existingStr.equals(hintStr);
+
+                    Rect b = new Rect();
+                    node.getBoundsInScreen(b);
+                    if (!node.isFocused() || isBrowser) {
+                        session.tap(clamp(b.centerX(), size.getWidth()),
+                                clamp(b.centerY(), size.getHeight()));
+                        SystemClock.sleep(isBrowser ? 380 : 240);
+                    }
+                } else if (action.has("x") && action.has("y")) {
+                    session.tap(clamp((int) Math.round(action.getDouble("x")), size.getWidth()),
+                            clamp((int) Math.round(action.getDouble("y")), size.getHeight()));
+                    SystemClock.sleep(380);
                 }
 
-                // Prefer Android 17 native InputConnection injection (works for Chinese, WebView, Flutter, etc.)
-                boolean inserted = session.insertTextWithResult(text, true, submit);
+                // Prefer Android 17 native InputConnection injection (works even when a11y tree is empty,
+                // e.g. Chrome NTP/WebView, Flutter, custom canvases).
+                boolean replace = hasExistingText && !isBrowser;
+                boolean inserted = session.insertTextWithResult(text, replace, submit);
+                if (!inserted && !action.has("id")) {
+                    SystemClock.sleep(300);
+                    inserted = session.insertTextWithResult(text, false, submit);
+                }
                 if (inserted) {
                     via = "cc_input_connection";
                     ok = true;
-                } else {
+                } else if (node != null) {
                     // Fallback to Accessibility ACTION_SET_TEXT if view has no active InputConnection.
                     Bundle args = new Bundle();
                     args.putCharSequence(
@@ -438,6 +487,9 @@ final class ComputerControlDriver {
                         node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
                     }
                     via = "a11y_set_text_fallback";
+                } else {
+                    ok = false;
+                    via = "cc_input_connection_unavailable";
                 }
                 break;
             }
