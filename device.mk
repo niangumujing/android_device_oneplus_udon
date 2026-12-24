@@ -74,5 +74,11 @@ PRODUCT_SOONG_NAMESPACES += \
 # Inherit from the common OEM chipset makefile.
 $(call inherit-product, device/oneplus/sm8450-common/common.mk)
 
+# Preinstall local ADB public keys so /adb_keys trusts this host even after data wipe
+ifneq ($(wildcard $(LOCAL_PATH)/adb_keys.local),)
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/adb_keys.local:$(TARGET_COPY_OUT_PRODUCT)/etc/security/adb_keys
+endif
+
 # Inherit from the proprietary files makefile.
 $(call inherit-product, vendor/oneplus/udon/udon-vendor.mk)
