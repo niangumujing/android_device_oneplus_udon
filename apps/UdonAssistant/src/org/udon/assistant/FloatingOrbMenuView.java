@@ -123,9 +123,9 @@ final class FloatingOrbMenuView extends View {
     private final Paint mDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBridgeFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBridgeRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path mBridgePath = new Path();
-    private final Path mBridgeEdgeA = new Path();
-    private final Path mBridgeEdgeB = new Path();
+    private final Path mUnifiedPath = new Path();
+    private final RectF mOvalA = new RectF();
+    private final RectF mOvalB = new RectF();
     private final Matrix mAvatarMatrix = new Matrix();
     private final RectF mTempRectF = new RectF();
     private BitmapShader mAvatarShader;
@@ -436,79 +436,174 @@ final class FloatingOrbMenuView extends View {
     }
 
     /**
-     * Draws a translucent liquid-glass Metaball neck bridging two nearby circles so they
-     * visually stretch and begin merging as the user slides the orb toward a target button.
+     * Builds a single seamless closed Metaball contour uniting two circles (outer arc A ->
+     * concave liquid neck -> outer arc B -> concave liquid neck) with ZERO inner seam borders.
      */
-    private void drawMetaballBridge(Canvas canvas, float x1, float y1, float r1,
-            float x2, float y2, float r2, float fusion, boolean isCloseTarget, int alpha) {
-        if (fusion <= 0.02f) return;
+    private boolean buildUnifiedMetaballPath(Path out, float x1, float y1, float r1,
+            float x2, float y2, float r2, float fusion) {
+        out.reset();
         float dx = x2 - x1;
         float dy = y2 - y1;
         float d = (float) Math.hypot(dx, dy);
-        if (d < Math.abs(r1 - r2) + dp(2)) return;
+        if (d <= Math.abs(r1 - r2) + dp(2)) {
+            // Completely absorbed into one droplet
+            float rx = (r1 >= r2) ? x1 : x2;
+            float ry = (r1 >= r2) ? y1 : y2;
+            out.addCircle(rx, ry, Math.max(r1, r2), Path.Direction.CW);
+            return true;
+        }
 
         double angle = Math.atan2(dy, dx);
-        double spread1 = 0.42 + 0.72 * fusion;
-        double spread2 = 0.42 + 0.72 * fusion;
+        double angleDeg = Math.toDegrees(angle);
 
-        float p1x = (float) (x1 + Math.cos(angle - spread1) * r1 * 0.96f);
-        float p1y = (float) (y1 + Math.sin(angle - spread1) * r1 * 0.96f);
-        float p4x = (float) (x1 + Math.cos(angle + spread1) * r1 * 0.96f);
-        float p4y = (float) (y1 + Math.sin(angle + spread1) * r1 * 0.96f);
+        // Ensure spread angles stay cleanly outside the circle intersection when circles overlap
+        double minSpread1 = 0.0;
+        double minSpread2 = 0.0;
+        if (d < r1 + r2) {
+            double cos1 = (r1 * r1 + d * d - r2 * r2) / (2.0 * r1 * d);
+            double cos2 = (r2 * r2 + d * d - r1 * r1) / (2.0 * r2 * d);
+            minSpread1 = Math.acos(Math.max(-1.0, Math.min(1.0, cos1))) + 0.08;
+            minSpread2 = Math.acos(Math.max(-1.0, Math.min(1.0, cos2))) + 0.08;
+        }
 
-        float p2x = (float) (x2 + Math.cos(angle + Math.PI + spread2) * r2 * 0.96f);
-        float p2y = (float) (y2 + Math.sin(angle + Math.PI + spread2) * r2 * 0.96f);
-        float p3x = (float) (x2 + Math.cos(angle + Math.PI - spread2) * r2 * 0.96f);
-        float p3y = (float) (y2 + Math.sin(angle + Math.PI - spread2) * r2 * 0.96f);
+        double baseSpread = 0.44 + 0.72 * fusion;
+        double spread1 = Math.min(1.48, Math.max(baseSpread, minSpread1));
+        double spread2 = Math.min(1.48, Math.max(baseSpread, minSpread2));
+        float spread1Deg = (float) Math.toDegrees(spread1);
+        float spread2Deg = (float) Math.toDegrees(spread2);
 
+        // Anchor points on both circles
+        float p4x = (float) (x1 + Math.cos(angle + spread1) * r1);
+        float p4y = (float) (y1 + Math.sin(angle + spread1) * r1);
+        float p2x = (float) (x2 + Math.cos(angle + Math.PI + spread2) * r2);
+        float p2y = (float) (y2 + Math.sin(angle + Math.PI + spread2) * r2);
+
+        // Concave neck control points (nx, ny points to the "p3->p4" side; -nx, -ny to "p1->p2")
         float weight = r1 / Math.max(1f, r1 + r2);
         float midX = x1 + dx * weight;
         float midY = y1 + dy * weight;
         float nx = -dy / d;
         float ny = dx / d;
 
-        // Pinch neck widens from a delicate liquid thread into a lush merging waist as fusion -> 1
-        float maxWaist = Math.min(r1, r2) * 0.78f;
-        float waist = dp(2.2f) + (maxWaist - dp(2.2f)) * fusion * fusion;
+        float chordHalf1 = (float) (Math.sin(spread1) * r1);
+        float chordHalf2 = (float) (Math.sin(spread2) * r2);
+        float maxWaist = Math.min(chordHalf1, chordHalf2) * 0.94f;
+        float minWaist = dp(2.0f);
+        float waist = minWaist + (maxWaist - minWaist) * (0.28f * fusion + 0.72f * fusion * fusion);
+        if (d < r1 + r2) {
+            float overlapBoost = 1f - Math.max(0f, d - Math.abs(r1 - r2)) / Math.max(1f, r1 + r2 - Math.abs(r1 - r2));
+            waist = Math.max(waist, maxWaist * (0.72f + 0.28f * overlapBoost));
+        }
+
         float c1x = midX - nx * waist;
         float c1y = midY - ny * waist;
         float c2x = midX + nx * waist;
         float c2y = midY + ny * waist;
 
-        mBridgePath.reset();
-        mBridgePath.moveTo(p1x, p1y);
-        mBridgePath.quadTo(c1x, c1y, p2x, p2y);
-        mBridgePath.lineTo(p3x, p3y);
-        mBridgePath.quadTo(c2x, c2y, p4x, p4y);
-        mBridgePath.close();
+        mOvalA.set(x1 - r1, y1 - r1, x1 + r1, y1 + r1);
+        mOvalB.set(x2 - r2, y2 - r2, x2 + r2, y2 + r2);
 
-        int a = Math.max(0, Math.min(255, Math.round(alpha * (0.35f + 0.65f * fusion))));
-        int startCol = mTheme.isDark
-                ? Color.argb(Math.round(175 * a / 255f), 52, 52, 66)
-                : Color.argb(Math.round(188 * a / 255f), 255, 255, 255);
-        int endCol;
-        if (isCloseTarget) {
-            endCol = Color.argb(Math.round(215 * a / 255f), 220, 68, 68);
-        } else {
-            int accA = Math.round((135 + 95 * fusion) * a / 255f);
-            endCol = Color.argb(accA, 226, 112, 74);
-        }
+        // Single continuous outer path: outer arc A -> concave neck 1 -> outer arc B -> concave neck 2
+        out.moveTo(p4x, p4y);
+        out.arcTo(mOvalA, (float) (angleDeg + spread1Deg), 360f - 2f * spread1Deg, false);
+        out.quadTo(c1x, c1y, p2x, p2y);
+        out.arcTo(mOvalB, (float) (angleDeg + 180.0 + spread2Deg), 360f - 2f * spread2Deg, false);
+        out.quadTo(c2x, c2y, p4x, p4y);
+        out.close();
+        return true;
+    }
+
+    /**
+     * Renders a completely seamless fused liquid-glass droplet uniting the main Zixiao orb
+     * and the target sphere (action item or close target), with one unified glass fill,
+     * one outer refractive rim, and zero dividing inner circle borders.
+     */
+    private void drawSeamlessFusedDroplet(Canvas canvas,
+            float orbX, float orbY, float orbR,
+            float tgtX, float tgtY, float tgtR,
+            float fusion, boolean isCloseTarget, Drawable targetIcon, int alpha) {
+        buildUnifiedMetaballPath(mUnifiedPath, orbX, orbY, orbR, tgtX, tgtY, tgtR, fusion);
+
+        // 1. Unified ambient shadow under the entire fused droplet
+        canvas.save();
+        canvas.translate(0f, dp(2.5f));
+        mShadowPaint.setColor(Color.argb(Math.round((56 + 24 * fusion) * alpha / 255f), 0, 0, 0));
+        canvas.drawPath(mUnifiedPath, mShadowPaint);
+        canvas.restore();
+
+        // 2. Single continuous frosted-glass gradient across both merged orbs (zero double-alpha seam)
+        int orbCol = mTheme.isDark
+                ? Color.argb(Math.round(182 * alpha / 255f), 44, 44, 56)
+                : Color.argb(Math.round(196 * alpha / 255f), 255, 255, 255);
+        int tgtCol = isCloseTarget
+                ? Color.argb(Math.round(224 * alpha / 255f), 220, 64, 64)
+                : Color.argb(Math.round((168 + 64 * fusion) * alpha / 255f), 226, 112, 74);
         mBridgeFillPaint.setShader(new LinearGradient(
-                x1, y1, x2, y2, startCol, endCol, Shader.TileMode.CLAMP));
-        canvas.drawPath(mBridgePath, mBridgeFillPaint);
+                orbX, orbY, tgtX, tgtY, orbCol, tgtCol, Shader.TileMode.CLAMP));
+        canvas.drawPath(mUnifiedPath, mBridgeFillPaint);
         mBridgeFillPaint.setShader(null);
 
-        // Specular refractive glass rim along both concave liquid curves
-        mBridgeEdgeA.reset();
-        mBridgeEdgeA.moveTo(p1x, p1y);
-        mBridgeEdgeA.quadTo(c1x, c1y, p2x, p2y);
-        mBridgeEdgeB.reset();
-        mBridgeEdgeB.moveTo(p3x, p3y);
-        mBridgeEdgeB.quadTo(c2x, c2y, p4x, p4y);
+        // 3. Soft internal specular sheen clipped strictly inside the unified droplet
+        canvas.save();
+        canvas.clipPath(mUnifiedPath);
+        mSpecPaint.setShader(new RadialGradient(
+                orbX - orbR * 0.25f, orbY - orbR * 0.45f, orbR * 0.95f,
+                Color.argb(Math.round(115 * alpha / 255f), 255, 255, 255),
+                Color.TRANSPARENT, Shader.TileMode.CLAMP));
+        canvas.drawCircle(orbX, orbY, orbR, mSpecPaint);
+        mSpecPaint.setShader(new RadialGradient(
+                tgtX - tgtR * 0.25f, tgtY - tgtR * 0.45f, tgtR * 0.95f,
+                Color.argb(Math.round(95 * alpha / 255f), 255, 255, 255),
+                Color.TRANSPARENT, Shader.TileMode.CLAMP));
+        canvas.drawCircle(tgtX, tgtY, tgtR, mSpecPaint);
+        mSpecPaint.setShader(null);
 
-        mBridgeRimPaint.setColor(Color.argb(Math.round(195 * a / 255f), 255, 255, 255));
-        canvas.drawPath(mBridgeEdgeA, mBridgeRimPaint);
-        canvas.drawPath(mBridgeEdgeB, mBridgeRimPaint);
+        // 4. Embedded Zixiao avatar (no inner ring border!) + crisp white target icon
+        if (mAvatarBitmap != null && mAvatarShader != null) {
+            float avR = orbR - dp(5.5f);
+            float scale = (avR * 2f) / Math.min(mAvatarBitmap.getWidth(), mAvatarBitmap.getHeight());
+            mAvatarMatrix.reset();
+            mAvatarMatrix.setScale(scale, scale);
+            mAvatarMatrix.postTranslate(
+                    orbX - mAvatarBitmap.getWidth() * scale / 2f,
+                    orbY - mAvatarBitmap.getHeight() * scale / 2f);
+            mAvatarShader.setLocalMatrix(mAvatarMatrix);
+            mAvatarPaint.setAlpha(Math.round((225 - 30 * fusion) * alpha / 255f));
+            canvas.drawCircle(orbX, orbY, avR, mAvatarPaint);
+        }
+
+        if (targetIcon != null) {
+            int half = Math.round(dp(isCloseTarget ? 10f : 10.5f) * (1f + 0.14f * fusion));
+            targetIcon.setBounds(
+                    Math.round(tgtX) - half, Math.round(tgtY) - half,
+                    Math.round(tgtX) + half, Math.round(tgtY) + half);
+            targetIcon.setTint(Color.argb(alpha, 255, 255, 255));
+            targetIcon.draw(canvas);
+        }
+        canvas.restore();
+
+        // 5. Single continuous refractive outer glass rim around the entire merged silhouette
+        float minY = Math.min(orbY - orbR, tgtY - tgtR);
+        float maxY = Math.max(orbY + orbR, tgtY + tgtR);
+        mBridgeRimPaint.setStrokeWidth(dp(1.45f));
+        mBridgeRimPaint.setShader(new LinearGradient(
+                0f, minY, 0f, maxY,
+                Color.argb(Math.round(235 * alpha / 255f), 255, 255, 255),
+                Color.argb(Math.round(105 * alpha / 255f), 255, 255, 255),
+                Shader.TileMode.CLAMP));
+        canvas.drawPath(mUnifiedPath, mBridgeRimPaint);
+        mBridgeRimPaint.setShader(null);
+
+        // Background ComputerControl status dot on the outer edge of the orb
+        if (mBgActive) {
+            float dotR = dp(5.2f);
+            float dx = orbX + orbR * 0.65f;
+            float dy = orbY - orbR * 0.65f;
+            mDotPaint.setColor(Color.WHITE);
+            canvas.drawCircle(dx, dy, dotR + dp(1.4f), mDotPaint);
+            mDotPaint.setColor(mBgRunning ? mTheme.green : mTheme.amber);
+            canvas.drawCircle(dx, dy, dotR, mDotPaint);
+        }
     }
 
     @Override
@@ -523,27 +618,31 @@ final class FloatingOrbMenuView extends View {
         float curOrbY = currentOrbY();
         float curOrbR = mOrbRadius * (mMenuOpen ? 0.96f : 1f);
 
-        // 1. Bottom close drop zone (+ liquid metaball bridge when orb approaches it)
+        // Check if orb is fusing seamlessly with the bottom close zone
+        float closeFusion = 0f;
+        float closeProg = 0f;
         if (mDraggingOrb || (mMenuOpen && mExpandProgress > 0.1f)) {
-            float prog = mDraggingOrb ? 1f : mExpandProgress;
-            float czx = closeZoneCx();
-            float czy = closeZoneCy();
-            float dClose = dist(curOrbX, curOrbY, czx, czy);
-            float closeFusion = (mDraggingOrb || mLongPressFired)
+            closeProg = mDraggingOrb ? 1f : mExpandProgress;
+            float dClose = dist(curOrbX, curOrbY, closeZoneCx(), closeZoneCy());
+            closeFusion = (mDraggingOrb || mLongPressFired)
                     ? computeFusionFactor(dClose, curOrbR, mCloseRadius, dp(52)) : 0f;
-            if (closeFusion > 0.02f) {
-                drawMetaballBridge(canvas, curOrbX, curOrbY, curOrbR,
-                        czx, czy, mCloseRadius * (1f + 0.22f * closeFusion),
-                        closeFusion, true, Math.round(255 * Math.min(1f, prog)));
+            if (closeFusion <= 0.04f) {
+                drawCloseZone(canvas, closeProg, 0f);
             }
-            drawCloseZone(canvas, prog, closeFusion);
         }
 
-        // 2. Radial glass icon menu items + exclusive 1-to-1 Metaball fusion bridge
+        // 2. Radial glass icon menu items + seamless 1-to-1 fused droplet
         if (mExpandProgress > 0.01f) {
             computeArcLayout();
-            drawMenuItemsAndOrb(canvas, curOrbX, curOrbY, curOrbR);
+            drawMenuItemsAndOrb(canvas, curOrbX, curOrbY, curOrbR, closeFusion, closeProg);
             drawHoverBanner(canvas);
+        } else if (closeFusion > 0.04f) {
+            float czx = closeZoneCx();
+            float czy = closeZoneCy();
+            float czR = mCloseRadius * (1f + 0.22f * closeFusion);
+            drawSeamlessFusedDroplet(canvas, curOrbX, curOrbY, curOrbR,
+                    czx, czy, czR, closeFusion, true, mCloseIcon,
+                    Math.round(255 * Math.min(1f, closeProg)));
         } else {
             // 3. Main liquid-glass Zixiao orb (when menu is folded)
             drawMainOrb(canvas, curOrbX, curOrbY, curOrbR);
@@ -616,7 +715,8 @@ final class FloatingOrbMenuView extends View {
         }
     }
 
-    private void drawMenuItemsAndOrb(Canvas canvas, float curOrbX, float curOrbY, float curOrbR) {
+    private void drawMenuItemsAndOrb(Canvas canvas, float curOrbX, float curOrbY, float curOrbR,
+            float closeFusion, float closeProg) {
         float p = Math.max(0f, mExpandProgress);
         float anchorX = (mMenuAnchorX >= 0) ? mMenuAnchorX : mOrbCx;
         float anchorY = (mMenuAnchorY >= 0) ? mMenuAnchorY : mOrbCy;
@@ -626,8 +726,8 @@ final class FloatingOrbMenuView extends View {
         float[] drawR = new float[mItems.length];
         int baseAlpha = Math.max(0, Math.min(255, Math.round(255 * Math.min(1f, p * 1.3f))));
 
-        // Exclusive 1-to-1 fusion: ONLY the currently hovered target fuses with the main orb.
-        int focusIdx = (mLongPressFired && p > 0.55f) ? mHoveredIndex : -1;
+        // Exclusive 1-to-1 fusion: ONLY the currently hovered target fuses seamlessly with the main orb.
+        int focusIdx = (mLongPressFired && p > 0.55f && closeFusion <= 0.04f) ? mHoveredIndex : -1;
         float focusFusion = 0f;
 
         for (int i = 0; i < mItems.length; i++) {
@@ -639,45 +739,79 @@ final class FloatingOrbMenuView extends View {
 
             if (isFocus) {
                 float d = dist(curOrbX, curOrbY, ix, iy);
-                focusFusion = Math.max(0.32f, computeFusionFactor(d, curOrbR, mItemRadius, dp(58)));
-                if (d > 1f) {
+                focusFusion = computeFusionFactor(d, curOrbR, mItemRadius, dp(56));
+                if (focusFusion > 0.02f && d > 1f) {
                     // Magnetic pull toward the incoming Zixiao orb
                     float pull = dp(8f) * focusFusion;
                     ix += (curOrbX - ix) / d * pull;
                     iy += (curOrbY - iy) / d * pull;
                 }
             }
-            float hoverBoost = isFocus ? (0.24f * focusFusion) : (hovered ? 0.20f : 0f);
+            float hoverBoost = isFocus ? Math.max(0.14f, 0.24f * focusFusion) : (hovered ? 0.20f : 0f);
             float scale = (0.45f + 0.55f * Math.min(1.08f, p)) * (1.0f + hoverBoost);
             drawX[i] = ix;
             drawY[i] = iy;
             drawR[i] = mItemRadius * scale;
         }
 
-        // Layer A: Draw non-focused pristine frosted glass spheres first
+        // Layer A: Draw all non-fusing pristine frosted glass spheres
+        boolean fuseAction = (focusIdx >= 0 && focusFusion > 0.04f);
         for (int i = 0; i < mItems.length; i++) {
-            if (i == focusIdx) continue;
-            float blend = (i == mHoveredIndex) ? 1f : 0f;
+            if (fuseAction && i == focusIdx) continue;
+            boolean hovered = (i == mHoveredIndex);
             drawSingleMenuItem(canvas, mItems[i], drawX[i], drawY[i], drawR[i],
-                    blend, i == mHoveredIndex, baseAlpha, p);
+                    hovered ? 1f : 0f, hovered, baseAlpha, p);
         }
 
-        // Layer B: Draw the exclusive liquid-glass Metaball bridge connecting Zixiao orb & focus item
-        if (focusIdx >= 0 && focusFusion > 0.02f) {
-            drawMetaballBridge(canvas, curOrbX, curOrbY, curOrbR,
+        // Layer B: Draw either the seamless fused droplet (ZERO inner seam borders) or standalone orb
+        if (closeFusion > 0.04f) {
+            float czx = closeZoneCx();
+            float czy = closeZoneCy();
+            float czR = mCloseRadius * (1f + 0.22f * closeFusion);
+            drawSeamlessFusedDroplet(canvas, curOrbX, curOrbY, curOrbR,
+                    czx, czy, czR, closeFusion, true, mCloseIcon,
+                    Math.round(255 * Math.min(1f, closeProg)));
+        } else if (fuseAction) {
+            float renderedOrbR = curOrbR * (1f - 0.05f * focusFusion);
+            drawSeamlessFusedDroplet(canvas, curOrbX, curOrbY, renderedOrbR,
                     drawX[focusIdx], drawY[focusIdx], drawR[focusIdx],
-                    focusFusion, false, baseAlpha);
+                    focusFusion, false, mItems[focusIdx].icon, baseAlpha);
+            // If labels mode is enabled, draw the short label pill cleanly underneath the fused target
+            if (!mHideLabels && p > 0.55f) {
+                drawShortLabelPill(canvas, mItems[focusIdx].shortLabel,
+                        drawX[focusIdx], drawY[focusIdx], drawR[focusIdx], true, baseAlpha, p);
+            }
+        } else {
+            drawMainOrb(canvas, curOrbX, curOrbY, curOrbR);
         }
+    }
 
-        // Layer C: Draw main Zixiao orb (slightly yields radius when deeply merging)
-        float renderedOrbR = curOrbR * (1f - 0.06f * focusFusion);
-        drawMainOrb(canvas, curOrbX, curOrbY, renderedOrbR);
-
-        // Layer D: Draw the focused target sphere ON TOP so its icon stays crystal-clear while merging
-        if (focusIdx >= 0) {
-            drawSingleMenuItem(canvas, mItems[focusIdx], drawX[focusIdx], drawY[focusIdx],
-                    drawR[focusIdx], Math.max(0.55f, focusFusion), true, baseAlpha, p);
-        }
+    private void drawShortLabelPill(Canvas canvas, String label, float ix, float iy, float r,
+            boolean hovered, int a, float p) {
+        int la = Math.round(a * Math.min(1f, (p - 0.55f) / 0.45f));
+        float labelY = iy + r + dp(11f);
+        float tw = mShortLabelPaint.measureText(label);
+        float padH = dp(6);
+        float padV = dp(2f);
+        mTempRectF.set(ix - tw / 2f - padH, labelY - sp(8.5f) - padV,
+                ix + tw / 2f + padH, labelY + dp(2.5f) + padV);
+        mShortLabelBgPaint.setColor(hovered
+                ? Color.argb(Math.round(230 * la / 255f), 212, 91, 53)
+                : (mTheme.isDark
+                        ? Color.argb(Math.round(188 * la / 255f), 20, 20, 28)
+                        : Color.argb(Math.round(212 * la / 255f), 255, 255, 255)));
+        canvas.drawRoundRect(mTempRectF, dp(9), dp(9), mShortLabelBgPaint);
+        mGlassRimPaint.setStrokeWidth(dp(0.8f));
+        mGlassRimPaint.setColor(hovered
+                ? Color.argb(Math.round(180 * la / 255f), 255, 255, 255)
+                : Color.argb(Math.round(110 * la / 255f),
+                        mTheme.isDark ? 255 : 180, mTheme.isDark ? 255 : 178, mTheme.isDark ? 255 : 170));
+        canvas.drawRoundRect(mTempRectF, dp(9), dp(9), mGlassRimPaint);
+        mShortLabelPaint.setColor(hovered
+                ? Color.argb(la, 255, 255, 255)
+                : Color.argb(la, Color.red(mTheme.textPrimary),
+                        Color.green(mTheme.textPrimary), Color.blue(mTheme.textPrimary)));
+        canvas.drawText(label, ix, labelY, mShortLabelPaint);
     }
 
     private void drawSingleMenuItem(Canvas canvas, MenuItem item, float ix, float iy, float r,
@@ -735,30 +869,7 @@ final class FloatingOrbMenuView extends View {
 
         // Compact frosted pill directly under each icon (hidden when compact icon-only mode is on)
         if (!mHideLabels && p > 0.55f) {
-            int la = Math.round(a * Math.min(1f, (p - 0.55f) / 0.45f));
-            float labelY = iy + r + dp(11f);
-            float tw = mShortLabelPaint.measureText(item.shortLabel);
-            float padH = dp(6);
-            float padV = dp(2f);
-            mTempRectF.set(ix - tw / 2f - padH, labelY - sp(8.5f) - padV,
-                    ix + tw / 2f + padH, labelY + dp(2.5f) + padV);
-            mShortLabelBgPaint.setColor(hovered
-                    ? Color.argb(Math.round(230 * la / 255f), 212, 91, 53)
-                    : (mTheme.isDark
-                            ? Color.argb(Math.round(188 * la / 255f), 20, 20, 28)
-                            : Color.argb(Math.round(212 * la / 255f), 255, 255, 255)));
-            canvas.drawRoundRect(mTempRectF, dp(9), dp(9), mShortLabelBgPaint);
-            mGlassRimPaint.setStrokeWidth(dp(0.8f));
-            mGlassRimPaint.setColor(hovered
-                    ? Color.argb(Math.round(180 * la / 255f), 255, 255, 255)
-                    : Color.argb(Math.round(110 * la / 255f),
-                            mTheme.isDark ? 255 : 180, mTheme.isDark ? 255 : 178, mTheme.isDark ? 255 : 170));
-            canvas.drawRoundRect(mTempRectF, dp(9), dp(9), mGlassRimPaint);
-            mShortLabelPaint.setColor(hovered
-                    ? Color.argb(la, 255, 255, 255)
-                    : Color.argb(la, Color.red(mTheme.textPrimary),
-                            Color.green(mTheme.textPrimary), Color.blue(mTheme.textPrimary)));
-            canvas.drawText(item.shortLabel, ix, labelY, mShortLabelPaint);
+            drawShortLabelPill(canvas, item.shortLabel, ix, iy, r, hovered, a, p);
         }
     }
 
