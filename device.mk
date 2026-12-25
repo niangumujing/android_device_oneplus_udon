@@ -70,6 +70,7 @@ PRODUCT_PACKAGES += \
     OPlusSettingsResTarget \
     OPlusSettingsProviderResTarget \
     OPlusSystemUIResTarget \
+    UdonFreeformOverlay \
     UdonGoogleAppsOverlay \
     UdonWallpaperOverlay
 

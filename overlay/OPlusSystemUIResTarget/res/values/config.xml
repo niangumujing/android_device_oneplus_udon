@@ -5,6 +5,9 @@
 -->
 <resources>
 
+    <bool name="config_freeformResizePreserveAspectRatio">true</bool>
+    <bool name="config_freeformUseDotHandle">true</bool>
+
     <!-- Respect drawable/rounded.xml intrinsic size for multiple radius corner path customization -->
     <bool name="config_roundedCornerMultipleRadius">true</bool>
 

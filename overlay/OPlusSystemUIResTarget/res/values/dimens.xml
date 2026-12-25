@@ -5,6 +5,10 @@
 -->
 <resources>
 
+    <dimen name="freeform_decor_corner_radius">24dp</dimen>
+    <dimen name="freeform_proportional_min_width">120dp</dimen>
+    <dimen name="freeform_proportional_min_height">120dp</dimen>
+
     <!--  Allow CornerHandleView and PathSpecCornerPathRenderer to decouple from corner-radius -->
     <dimen name="config_rounded_mask_size">97px</dimen>
 

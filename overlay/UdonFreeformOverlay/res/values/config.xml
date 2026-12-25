@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Allow all apps (including non-resizable apps and games) to enter freeform windows
+         and support per-app proportional scaling inside floating windows. -->
+    <integer name="config_supportsNonResizableMultiWindow">1</integer>
+    <integer name="config_respectsActivityMinWidthHeightMultiWindow">-1</integer>
+    <bool name="config_freeformProportionalScaling">true</bool>
+    <dimen name="config_freeformCaptionHeight">0dp</dimen>
+
+    <!-- Override vendor/lineage common overlay (product partition) so phone freeform runs on
+         CaptionWindowDecorViewModel + FreeformTaskTransitionHandler instead of Desktop Mode. -->
+    <bool name="config_isDesktopModeSupported">false</bool>
+    <bool name="config_isDesktopModeDevOptionSupported">false</bool>
+</resources>
