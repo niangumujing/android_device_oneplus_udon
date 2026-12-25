@@ -135,9 +135,9 @@ final class FloatingOrbMenuView extends View {
         mTheme = theme;
         mListener = listener;
 
-        mOrbRadius = dp(24);
-        mCloseRadius = dp(24);
-        mEdgeMargin = dp(9);
+        mOrbRadius = dp(31);
+        mCloseRadius = dp(26);
+        mEdgeMargin = dp(8);
         refreshCompactMetrics();
 
         mItems = new MenuItem[]{
@@ -194,11 +194,11 @@ final class FloatingOrbMenuView extends View {
     private void refreshCompactMetrics() {
         mHideLabels = TaskStore.isOrbHideLabels(getContext());
         if (mHideLabels) {
-            mItemRadius = dp(19);
-            mArcRadius = dp(92);
-        } else {
             mItemRadius = dp(20);
-            mArcRadius = dp(116);
+            mArcRadius = dp(100);
+        } else {
+            mItemRadius = dp(21);
+            mArcRadius = dp(122);
         }
     }
 
@@ -417,7 +417,7 @@ final class FloatingOrbMenuView extends View {
 
     private void drawMainOrb(Canvas canvas) {
         int alpha = Math.round(255 * (mMenuOpen || mDraggingOrb ? 1f : mOrbAlpha));
-        float r = mOrbRadius * (mMenuOpen ? 0.92f : 1f);
+        float r = mOrbRadius * (mMenuOpen ? 0.96f : 1f);
 
         // Soft ambient drop shadow
         mShadowPaint.setColor(Color.argb(Math.round(52 * (alpha / 255f)), 0, 0, 0));
@@ -726,9 +726,10 @@ final class FloatingOrbMenuView extends View {
                 }
 
                 if (mLongPressFired && mMenuOpen) {
-                    // Long-press drag-to-select flow!
-                    int hit = hitTestMenuItem(x, y, dp(16));
-                    boolean closeHit = hit < 0 && hitTestCloseZone(x, y);
+                    // Long-press drag-to-select with generous directional snap so sliding toward
+                    // any button effortlessly locks onto it; sliding back into the orb cancels.
+                    boolean closeHit = hitTestCloseZone(x, y);
+                    int hit = closeHit ? -1 : hitTestDragMenuItem(x, y);
                     if (hit != mHoveredIndex) {
                         mHoveredIndex = hit;
                         if (hit >= 0) {
@@ -870,6 +871,34 @@ final class FloatingOrbMenuView extends View {
             }
         }
         return best;
+    }
+
+    /**
+     * Forgiving hit-test for long-press drag: direct hit on any icon wins immediately;
+     * otherwise once the finger leaves the orb body toward the arc, snap to the nearest
+     * icon within generous reach so single-thumb flicks feel effortless.
+     */
+    private int hitTestDragMenuItem(float x, float y) {
+        int direct = hitTestMenuItem(x, y, dp(20));
+        if (direct >= 0) return direct;
+        float fromOrb = dist(x, y, mOrbCx, mOrbCy);
+        if (fromOrb < mOrbRadius * 0.88f || fromOrb > mArcRadius + mItemRadius + dp(72)) {
+            return -1;
+        }
+        // Only snap when sliding toward the interior side where the arc lives
+        if (mOnRight && x > mOrbCx + dp(18)) return -1;
+        if (!mOnRight && x < mOrbCx - dp(18)) return -1;
+
+        float best = Float.MAX_VALUE;
+        int bestIdx = -1;
+        for (int i = 0; i < mItems.length; i++) {
+            float d = dist(x, y, mItems[i].cx, mItems[i].cy);
+            if (d < best) {
+                best = d;
+                bestIdx = i;
+            }
+        }
+        return best <= mArcRadius * 0.78f ? bestIdx : -1;
     }
 
     private boolean hitTestCloseZone(float x, float y) {
