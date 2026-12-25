@@ -38,8 +38,8 @@ final class UdonTheme {
             bg = Color.parseColor("#0D0D0F");
             surface = Color.parseColor("#17171A");
             surfaceAlt = Color.parseColor("#232328");
-            surfaceElevated = Color.parseColor("#EE18181C");
-            hairline = Color.parseColor("#2C2C33");
+            surfaceElevated = Color.parseColor("#CC181820");
+            hairline = Color.parseColor("#44FFFFFF");
             drawerBg = Color.parseColor("#111114");
             textPrimary = Color.parseColor("#F4F4F6");
             textSecondary = Color.parseColor("#9A9AA3");
@@ -55,8 +55,8 @@ final class UdonTheme {
             bg = Color.parseColor("#F7F6F2");
             surface = Color.parseColor("#FFFFFF");
             surfaceAlt = Color.parseColor("#ECEAE3");
-            surfaceElevated = Color.parseColor("#F5FAF9F5");
-            hairline = Color.parseColor("#E3E0D8");
+            surfaceElevated = Color.parseColor("#D6FAF9F5");
+            hairline = Color.parseColor("#99FFFFFF");
             drawerBg = Color.parseColor("#F1EFE9");
             textPrimary = Color.parseColor("#161618");
             textSecondary = Color.parseColor("#6B6A66");

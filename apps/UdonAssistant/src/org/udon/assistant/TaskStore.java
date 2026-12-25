@@ -126,6 +126,26 @@ final class TaskStore {
                 .apply();
     }
 
+    /** Saved floating orb dock side (true = right edge, false = left edge). */
+    static boolean isOrbOnRight(Context context) {
+        return context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("orb_on_right", true);
+    }
+
+    /** Saved floating orb vertical ratio [0.15 .. 0.85]. */
+    static float getOrbYFraction(Context context) {
+        return context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE)
+                .getFloat("orb_y_fraction", 0.56f);
+    }
+
+    static void saveOrbPosition(Context context, boolean onRight, float yFraction) {
+        float clamped = Math.max(0.14f, Math.min(0.84f, yFraction));
+        context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("orb_on_right", onRight)
+                .putFloat("orb_y_fraction", clamped)
+                .apply();
+    }
+
     static void saveModelConfig(Context context, String endpoint, String model, String apiKey)
             throws Exception {
         context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()

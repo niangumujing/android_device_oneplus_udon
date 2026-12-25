@@ -3,6 +3,7 @@ package org.udon.assistant;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -15,7 +16,6 @@ import android.os.Looper;
 import android.service.voice.VoiceInteractionSession;
 import android.util.Log;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -26,7 +26,6 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -43,9 +42,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Non-intrusive system-level overlay session hosted inside Android's TYPE_VOICE_INTERACTION
- * window. Never pauses the foreground activity, defaults to FLAG_NOT_FOCUSABLE, and exposes
- * precise touchable regions via onComputeInsets(TOUCHABLE_INSETS_REGION) so all uncovered
- * areas pass touch events directly through to the foreground app.
+ * window. Long-pressing the Power button opens a translucent frosted-glass floating orb
+ * without pausing the foreground activity. Long-pressing the orb fans out 6 frosted-glass
+ * icon actions (Translate, Region Vision, Full Vision, OCR, Summary, Chat/Task) that trigger
+ * on drag-and-release while keeping uncovered screen areas 100% touch-through.
  */
 final class UdonAssistSession extends VoiceInteractionSession
         implements AssistantService.StateListener {
@@ -53,11 +53,11 @@ final class UdonAssistSession extends VoiceInteractionSession
     static final String EXTRA_INITIAL_MODE = "initial_mode";
 
     private enum UiMode {
-        DOCK,
+        ORB,
+        CHAT_BAR,
         SELECTING,
         TRANSLATE_OVERLAY,
-        RESULT_SHEET,
-        PILL
+        RESULT_SHEET
     }
 
     private final Handler mMain = new Handler(Looper.getMainLooper());
@@ -67,19 +67,18 @@ final class UdonAssistSession extends VoiceInteractionSession
 
     private UdonTheme mTheme;
     private FrameLayout mRoot;
-    private LinearLayout mDockWrap;
-    private EditText mDockInput;
-    private TextView mDockModeChip;
-    private TextView mDockBgStatus;
-    private FrameLayout mPillWrap;
-    private View mPillStatusDot;
+    private FloatingOrbMenuView mOrbView;
+    private LinearLayout mChatBarWrap;
+    private EditText mChatInput;
+    private TextView mChatModeChip;
+    private TextView mChatBgStatus;
 
     private RegionSelectOverlayView mRegionView;
     private TranslationOverlayView mTranslationView;
     private AssistResultSheet mResultSheet;
 
-    private UiMode mMode = UiMode.DOCK;
-    private boolean mDockTaskMode = false; // false = 问紫霄, true = 后台代办
+    private UiMode mMode = UiMode.ORB;
+    private boolean mChatTaskMode = false; // false = 识屏对话, true = 后台代办
     private boolean mWindowFocusable = false;
     private int mInsetTop = 0;
     private int mInsetBottom = 0;
@@ -96,12 +95,6 @@ final class UdonAssistSession extends VoiceInteractionSession
     private final List<String[]> mVisionTurns = new ArrayList<>();
     private final JSONArray mVisionHistoryJson = new JSONArray();
     private String mLastRecordId = "";
-
-    private float mPillDownRawX;
-    private float mPillDownRawY;
-    private float mPillStartX;
-    private float mPillStartY;
-    private boolean mPillDragged;
 
     UdonAssistSession(Context context) {
         super(context);
@@ -122,7 +115,6 @@ final class UdonAssistSession extends VoiceInteractionSession
             mInsetBottom = Math.max(sys.bottom, ime.bottom);
             applyInsetsToChildren();
             if (ime.bottom == 0 && mWindowFocusable) {
-                // Soft keyboard dismissed: immediately give focus back to foreground app
                 setOverlayFocusable(false);
             }
             return insets;
@@ -161,7 +153,7 @@ final class UdonAssistSession extends VoiceInteractionSession
 
                     @Override
                     public void onClose() {
-                        closeSessionGracefully();
+                        setUiMode(UiMode.ORB);
                     }
 
                     @Override
@@ -201,7 +193,7 @@ final class UdonAssistSession extends VoiceInteractionSession
                     @Override
                     public void onCancelled() {
                         mRegionView.hide();
-                        setUiMode(UiMode.DOCK);
+                        setUiMode(UiMode.ORB);
                     }
                 });
         mRoot.addView(mRegionView, new FrameLayout.LayoutParams(
@@ -245,7 +237,7 @@ final class UdonAssistSession extends VoiceInteractionSession
 
                     @Override
                     public void onClose() {
-                        closeSessionGracefully();
+                        setUiMode(UiMode.ORB);
                     }
 
                     @Override
@@ -256,24 +248,65 @@ final class UdonAssistSession extends VoiceInteractionSession
         mRoot.addView(mResultSheet, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Layer 4: Minimalist bottom dock (default summon view)
-        mDockWrap = buildDockView();
-        FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
+        // Layer 4: Liquid-glass compact Chat / Background Task composer bar (opened from "对话" orb icon)
+        mChatBarWrap = buildGlassChatBar();
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM);
-        dockLp.leftMargin = dp(12);
-        dockLp.rightMargin = dp(12);
-        dockLp.bottomMargin = dp(14);
-        mRoot.addView(mDockWrap, dockLp);
+        barLp.leftMargin = dp(12);
+        barLp.rightMargin = dp(12);
+        barLp.bottomMargin = dp(14);
+        mRoot.addView(mChatBarWrap, barLp);
 
-        // Layer 5: Draggable minimized floating pill
-        mPillWrap = buildFloatingPill();
-        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
-                dp(52), dp(52), Gravity.END | Gravity.CENTER_VERTICAL);
-        pillLp.rightMargin = dp(12);
-        mRoot.addView(mPillWrap, pillLp);
+        // Layer 5: Liquid-glass Floating Orb + Long-Press Radial Arc Icon Menu (default Power-key state)
+        mOrbView = new FloatingOrbMenuView(getContext(), mTheme,
+                new FloatingOrbMenuView.Listener() {
+                    @Override
+                    public void onActionTriggered(String actionId) {
+                        handleOrbAction(actionId);
+                    }
+
+                    @Override
+                    public void onCloseRequested() {
+                        closeSessionGracefully();
+                    }
+
+                    @Override
+                    public void onTouchableAreaChanged() {
+                        requestInsetsRefresh();
+                    }
+                });
+        mRoot.addView(mOrbView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         return mRoot;
+    }
+
+    private void handleOrbAction(String actionId) {
+        switch (actionId) {
+            case "translate":
+                ensureFreshScreenAndRun(() -> runTranslationOnCurrentBitmap(
+                        TaskStore.getTranslateTargetLang(getContext()), true));
+                break;
+            case "crop":
+                openRegionSelector(hasSilentCapturePerm());
+                break;
+            case "vision":
+                ensureFreshScreenAndRun(() -> startVisionAnalysis("explain", null, null));
+                break;
+            case "ocr":
+                ensureFreshScreenAndRun(() -> startVisionAnalysis("ocr", null, null));
+                break;
+            case "summary":
+                ensureFreshScreenAndRun(() -> startVisionAnalysis("summarize", null, null));
+                break;
+            case "chat":
+                setUiMode(UiMode.CHAT_BAR);
+                mMain.post(() -> focusInputField(mChatInput));
+                break;
+            default:
+                break;
+        }
     }
 
     private void configureOverlayWindow() {
@@ -351,14 +384,20 @@ final class UdonAssistSession extends VoiceInteractionSession
         AssistantService.setListener(this);
         setOverlayFocusable(false);
 
-        String initMode = args != null ? args.getString(EXTRA_INITIAL_MODE, "") : "";
-        setUiMode(UiMode.DOCK);
+        // Long-pressing Power opens the translucent floating orb directly!
+        setUiMode(UiMode.ORB);
+        if (mOrbView != null) {
+            mOrbView.resetToOrb();
+        }
 
+        String initMode = args != null ? args.getString(EXTRA_INITIAL_MODE, "") : "";
         if ("translate".equals(initMode)) {
             mMain.postDelayed(() -> ensureScreenAndRun(() -> runTranslationOnCurrentBitmap(
                     TaskStore.getTranslateTargetLang(getContext()), false)), 120);
         } else if ("select".equals(initMode)) {
             mMain.postDelayed(() -> openRegionSelector(false), 120);
+        } else if ("chat".equals(initMode)) {
+            setUiMode(UiMode.CHAT_BAR);
         }
     }
 
@@ -410,9 +449,12 @@ final class UdonAssistSession extends VoiceInteractionSession
             setOverlayFocusable(false);
             return;
         }
-        if (mMode == UiMode.SELECTING || mMode == UiMode.RESULT_SHEET
-                || mMode == UiMode.TRANSLATE_OVERLAY) {
-            setUiMode(UiMode.DOCK);
+        if (mMode == UiMode.ORB && mOrbView != null && mOrbView.isMenuExpanded()) {
+            mOrbView.collapseMenu();
+            return;
+        }
+        if (mMode != UiMode.ORB) {
+            setUiMode(UiMode.ORB);
             return;
         }
         closeSessionGracefully();
@@ -437,10 +479,10 @@ final class UdonAssistSession extends VoiceInteractionSession
         Region region = new Region();
         List<Rect> rects = new ArrayList<>();
 
-        if (mMode == UiMode.DOCK) {
-            addViewRect(mDockWrap, rects);
-        } else if (mMode == UiMode.PILL) {
-            addViewRect(mPillWrap, rects);
+        if (mMode == UiMode.ORB) {
+            mOrbView.collectTouchableRects(rects);
+        } else if (mMode == UiMode.CHAT_BAR) {
+            addViewRect(mChatBarWrap, rects);
         } else if (mMode == UiMode.TRANSLATE_OVERLAY) {
             mTranslationView.collectTouchableRects(rects);
         } else if (mMode == UiMode.RESULT_SHEET) {
@@ -455,27 +497,27 @@ final class UdonAssistSession extends VoiceInteractionSession
 
     @Override
     public void onStateChanged(AssistantService.StateSnapshot snapshot) {
-        if (mDockBgStatus == null || mPillStatusDot == null) return;
         boolean running = "running".equals(snapshot.state);
         boolean active = running || snapshot.hasSession;
-        if (active) {
-            String label = running
-                    ? "后台代办中 · " + (snapshot.currentApp.isEmpty() ? "执行中" : snapshot.currentApp)
-                            + (snapshot.steps > 0 ? "（" + snapshot.steps + " 步）" : "")
-                    : "后台工作区就绪 · 点此查看或接管";
-            mDockBgStatus.setText(label);
-            mDockBgStatus.setVisibility(View.VISIBLE);
-            mPillStatusDot.setVisibility(View.VISIBLE);
-            mPillStatusDot.setBackground(UdonTheme.circle(
-                    running ? mTheme.green : mTheme.amber));
-        } else {
-            mDockBgStatus.setVisibility(View.GONE);
-            mPillStatusDot.setVisibility(View.GONE);
+        if (mOrbView != null) {
+            mOrbView.setBackgroundTaskStatus(active, running);
         }
-        requestInsetsRefresh();
+        if (mChatBgStatus != null) {
+            if (active) {
+                String label = running
+                        ? "后台代办中 · " + (snapshot.currentApp.isEmpty() ? "执行中" : snapshot.currentApp)
+                                + (snapshot.steps > 0 ? "（" + snapshot.steps + " 步）" : "")
+                        : "后台工作区就绪 · 点此查看或接管";
+                mChatBgStatus.setText(label);
+                mChatBgStatus.setVisibility(View.VISIBLE);
+            } else {
+                mChatBgStatus.setVisibility(View.GONE);
+            }
+            requestInsetsRefresh();
+        }
     }
 
-    private LinearLayout buildDockView() {
+    private LinearLayout buildGlassChatBar() {
         LinearLayout card = new LinearLayout(getContext());
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(UdonTheme.roundRect(
@@ -483,55 +525,31 @@ final class UdonAssistSession extends VoiceInteractionSession
         card.setElevation(dp(12));
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         card.setClickable(true);
+        card.setVisibility(View.GONE);
 
-        // Optional live ComputerControl background status strip
-        mDockBgStatus = new TextView(getContext());
-        mDockBgStatus.setTextColor(mTheme.accent);
-        mDockBgStatus.setTextSize(12);
-        mDockBgStatus.setTypeface(UdonTheme.FONT_MEDIUM);
-        mDockBgStatus.setPadding(dp(10), dp(5), dp(10), dp(5));
-        mDockBgStatus.setBackground(UdonTheme.roundRect(
+        mChatBgStatus = new TextView(getContext());
+        mChatBgStatus.setTextColor(mTheme.accent);
+        mChatBgStatus.setTextSize(12);
+        mChatBgStatus.setTypeface(UdonTheme.FONT_MEDIUM);
+        mChatBgStatus.setPadding(dp(10), dp(5), dp(10), dp(5));
+        mChatBgStatus.setBackground(UdonTheme.roundRect(
                 mTheme.accentSoft, Color.TRANSPARENT, 0, dp(12)));
-        mDockBgStatus.setVisibility(View.GONE);
-        mDockBgStatus.setOnClickListener(v -> openMainApp());
+        mChatBgStatus.setVisibility(View.GONE);
+        mChatBgStatus.setOnClickListener(v -> openMainApp());
         LinearLayout.LayoutParams bgLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bgLp.bottomMargin = dp(8);
-        card.addView(mDockBgStatus, bgLp);
+        card.addView(mChatBgStatus, bgLp);
 
-        // Row 1: Quick screen AI actions
-        HorizontalScrollView scroll = new HorizontalScrollView(getContext());
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout chips = new LinearLayout(getContext());
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setGravity(Gravity.CENTER_VERTICAL);
-
-        chips.addView(dockActionChip("截屏翻译", true, () -> ensureScreenAndRun(() ->
-                runTranslationOnCurrentBitmap(
-                        TaskStore.getTranslateTargetLang(getContext()), false))));
-        chips.addView(dockActionChip("框选识图", false, () -> openRegionSelector(false)));
-        chips.addView(dockActionChip("全屏识图", false, () ->
-                ensureScreenAndRun(() -> startVisionAnalysis("explain", null, null))));
-        chips.addView(dockActionChip("提取文字", false, () ->
-                ensureScreenAndRun(() -> startVisionAnalysis("ocr", null, null))));
-        chips.addView(dockActionChip("屏幕总结", false, () ->
-                ensureScreenAndRun(() -> startVisionAnalysis("summarize", null, null))));
-        chips.addView(dockActionChip("主界面", false, this::openMainApp));
-
-        scroll.addView(chips);
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sLp.bottomMargin = dp(8);
-        card.addView(scroll, sLp);
-
-        // Row 2: Compact composer bar
         LinearLayout bar = new LinearLayout(getContext());
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackground(UdonTheme.roundRect(mTheme.surface, mTheme.hairline, dp(1), dp(20)));
+        bar.setBackground(UdonTheme.roundRect(
+                mTheme.isDark ? Color.parseColor("#9914141A") : Color.parseColor("#CCFFFFFF"),
+                mTheme.hairline, dp(1), dp(20)));
         bar.setPadding(dp(6), dp(4), dp(6), dp(4));
 
-        // Cute mini Zixiao avatar (tap to minimize into floating pill)
+        // Tap avatar to collapse right back into floating orb
         ImageView avatar = new ImageView(getContext());
         avatar.setImageResource(R.drawable.udon_chibi_mini);
         avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -542,181 +560,119 @@ final class UdonAssistSession extends VoiceInteractionSession
                 outline.setOval(0, 0, view.getWidth(), view.getHeight());
             }
         });
-        avatar.setContentDescription("最小化为悬浮胶囊");
-        avatar.setOnClickListener(v -> setUiMode(UiMode.PILL));
+        avatar.setContentDescription("收起为悬浮球");
+        avatar.setOnClickListener(v -> setUiMode(UiMode.ORB));
         LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(34), dp(34));
         avLp.rightMargin = dp(6);
         bar.addView(avatar, avLp);
 
-        mDockInput = new EditText(getContext());
-        mDockInput.setBackground(null);
-        mDockInput.setHint("问紫霄或后台代办…");
-        mDockInput.setHintTextColor(mTheme.textMuted);
-        mDockInput.setTextColor(mTheme.textPrimary);
-        mDockInput.setTextSize(13.5f);
-        mDockInput.setMaxLines(2);
-        mDockInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        mDockInput.setOnClickListener(v -> focusInputField(mDockInput));
-        mDockInput.setOnFocusChangeListener((v, hasFocus) -> {
-            if (hasFocus) focusInputField(mDockInput);
+        mChatInput = new EditText(getContext());
+        mChatInput.setBackground(null);
+        mChatInput.setHint("问紫霄或后台代办…");
+        mChatInput.setHintTextColor(mTheme.textMuted);
+        mChatInput.setTextColor(mTheme.textPrimary);
+        mChatInput.setTextSize(13.5f);
+        mChatInput.setMaxLines(2);
+        mChatInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        mChatInput.setOnClickListener(v -> focusInputField(mChatInput));
+        mChatInput.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) focusInputField(mChatInput);
         });
-        mDockInput.setOnEditorActionListener((v, actionId, event) -> {
+        mChatInput.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEND) {
-                submitDockPrompt();
+                submitChatBarPrompt();
                 return true;
             }
             return false;
         });
-        bar.addView(mDockInput, new LinearLayout.LayoutParams(
+        bar.addView(mChatInput, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        mDockModeChip = new TextView(getContext());
-        mDockModeChip.setText("识屏问");
-        mDockModeChip.setTextSize(11.5f);
-        mDockModeChip.setTypeface(UdonTheme.FONT_MEDIUM);
-        mDockModeChip.setTextColor(mTheme.textSecondary);
-        mDockModeChip.setPadding(dp(8), dp(6), dp(8), dp(6));
-        mDockModeChip.setBackground(UdonTheme.roundRect(
+        mChatModeChip = new TextView(getContext());
+        mChatModeChip.setText("识屏问");
+        mChatModeChip.setTextSize(11.5f);
+        mChatModeChip.setTypeface(UdonTheme.FONT_MEDIUM);
+        mChatModeChip.setTextColor(mTheme.textSecondary);
+        mChatModeChip.setPadding(dp(8), dp(6), dp(8), dp(6));
+        mChatModeChip.setBackground(UdonTheme.roundRect(
                 mTheme.surfaceAlt, Color.TRANSPARENT, 0, dp(12)));
-        mDockModeChip.setOnClickListener(v -> {
-            mDockTaskMode = !mDockTaskMode;
-            updateDockModeChip();
+        mChatModeChip.setOnClickListener(v -> {
+            mChatTaskMode = !mChatTaskMode;
+            updateChatModeChip();
         });
         LinearLayout.LayoutParams mcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mcLp.rightMargin = dp(5);
-        bar.addView(mDockModeChip, mcLp);
+        bar.addView(mChatModeChip, mcLp);
 
         ImageView send = new ImageView(getContext());
         send.setImageResource(R.drawable.ic_send);
         send.setColorFilter(mTheme.sendFg);
         send.setBackground(UdonTheme.circle(mTheme.sendBg));
         send.setPadding(dp(8), dp(8), dp(8), dp(8));
-        send.setOnClickListener(v -> submitDockPrompt());
+        send.setOnClickListener(v -> submitChatBarPrompt());
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(dp(34), dp(34));
         sendLp.rightMargin = dp(4);
         bar.addView(send, sendLp);
 
-        TextView close = new TextView(getContext());
-        close.setText("×");
-        close.setTextColor(mTheme.textSecondary);
-        close.setTextSize(18);
-        close.setGravity(Gravity.CENTER);
-        close.setOnClickListener(v -> closeSessionGracefully());
-        bar.addView(close, new LinearLayout.LayoutParams(dp(28), dp(34)));
+        TextView mainBtn = new TextView(getContext());
+        mainBtn.setText("全屏");
+        mainBtn.setTextColor(mTheme.textSecondary);
+        mainBtn.setTextSize(11.5f);
+        mainBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
+        mainBtn.setOnClickListener(v -> openMainApp());
+        bar.addView(mainBtn);
+
+        TextView backOrb = new TextView(getContext());
+        backOrb.setText("×");
+        backOrb.setTextColor(mTheme.textSecondary);
+        backOrb.setTextSize(18);
+        backOrb.setGravity(Gravity.CENTER);
+        backOrb.setOnClickListener(v -> setUiMode(UiMode.ORB));
+        bar.addView(backOrb, new LinearLayout.LayoutParams(dp(26), dp(34)));
 
         card.addView(bar);
         return card;
     }
 
-    private FrameLayout buildFloatingPill() {
-        FrameLayout pill = new FrameLayout(getContext());
-        pill.setBackground(UdonTheme.circle(mTheme.surfaceElevated));
-        pill.setElevation(dp(10));
-        pill.setPadding(dp(3), dp(3), dp(3), dp(3));
-        pill.setVisibility(View.GONE);
-
-        ImageView avatar = new ImageView(getContext());
-        avatar.setImageResource(R.drawable.udon_chibi_mini);
-        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        avatar.setClipToOutline(true);
-        avatar.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setOval(0, 0, view.getWidth(), view.getHeight());
-            }
-        });
-        pill.addView(avatar, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        mPillStatusDot = new View(getContext());
-        mPillStatusDot.setBackground(UdonTheme.circle(mTheme.green));
-        mPillStatusDot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dp(11), dp(11),
-                Gravity.TOP | Gravity.END);
-        dotLp.topMargin = dp(2);
-        dotLp.rightMargin = dp(2);
-        pill.addView(mPillStatusDot, dotLp);
-
-        pill.setOnTouchListener((v, ev) -> {
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    mPillDownRawX = ev.getRawX();
-                    mPillDownRawY = ev.getRawY();
-                    mPillStartX = v.getX();
-                    mPillStartY = v.getY();
-                    mPillDragged = false;
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    float dx = ev.getRawX() - mPillDownRawX;
-                    float dy = ev.getRawY() - mPillDownRawY;
-                    if (Math.hypot(dx, dy) > dp(6)) {
-                        mPillDragged = true;
-                    }
-                    if (mPillDragged) {
-                        int maxX = Math.max(0, mRoot.getWidth() - v.getWidth());
-                        int maxY = Math.max(0, mRoot.getHeight() - v.getHeight());
-                        v.setX(Math.max(0, Math.min(maxX, mPillStartX + dx)));
-                        v.setY(Math.max(mInsetTop, Math.min(maxY - mInsetBottom, mPillStartY + dy)));
-                        requestInsetsRefresh();
-                    }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    if (!mPillDragged) {
-                        setUiMode(UiMode.DOCK);
-                    } else {
-                        // Snap horizontally to nearest screen edge
-                        int mid = mRoot.getWidth() / 2;
-                        float targetX = (v.getX() + v.getWidth() / 2f < mid)
-                                ? dp(10) : Math.max(dp(10), mRoot.getWidth() - v.getWidth() - dp(10));
-                        v.animate().x(targetX).setDuration(150)
-                                .withEndAction(this::requestInsetsRefresh).start();
-                    }
-                    return true;
-                default:
-                    return false;
-            }
-        });
-        return pill;
-    }
-
-    private TextView dockActionChip(String label, boolean accent, Runnable onClick) {
-        TextView tv = new TextView(getContext());
-        tv.setText(label);
-        tv.setTextSize(12.5f);
-        tv.setTypeface(UdonTheme.FONT_MEDIUM);
-        tv.setTextColor(accent ? Color.WHITE : mTheme.textPrimary);
-        tv.setPadding(dp(12), dp(7), dp(12), dp(7));
-        tv.setBackground(UdonTheme.roundRect(
-                accent ? mTheme.accent : mTheme.surfaceAlt, Color.TRANSPARENT, 0, dp(16)));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.rightMargin = dp(6);
-        tv.setLayoutParams(lp);
-        tv.setOnClickListener(v -> onClick.run());
-        return tv;
-    }
-
-    private void updateDockModeChip() {
-        mDockModeChip.setText(mDockTaskMode ? "后台代办" : "识屏问");
-        mDockModeChip.setTextColor(mDockTaskMode ? Color.WHITE : mTheme.textSecondary);
-        mDockModeChip.setBackground(UdonTheme.roundRect(
-                mDockTaskMode ? mTheme.accent : mTheme.surfaceAlt,
+    private void updateChatModeChip() {
+        mChatModeChip.setText(mChatTaskMode ? "后台代办" : "识屏问");
+        mChatModeChip.setTextColor(mChatTaskMode ? Color.WHITE : mTheme.textSecondary);
+        mChatModeChip.setBackground(UdonTheme.roundRect(
+                mChatTaskMode ? mTheme.accent : mTheme.surfaceAlt,
                 Color.TRANSPARENT, 0, dp(12)));
-        mDockInput.setHint(mDockTaskMode
+        mChatInput.setHint(mChatTaskMode
                 ? "结合当前屏幕，输入后台代办任务…"
                 : "问紫霄或后台代办…");
     }
 
-    private void submitDockPrompt() {
-        String text = mDockInput.getText().toString().trim();
+    private void submitChatBarPrompt() {
+        String text = mChatInput.getText().toString().trim();
         if (text.isEmpty()) return;
-        mDockInput.setText("");
+        mChatInput.setText("");
         setOverlayFocusable(false);
-        if (mDockTaskMode) {
+        if (mChatTaskMode) {
             dispatchBackgroundTask(text, "");
         } else {
-            ensureScreenAndRun(() -> startVisionAnalysis("custom", text, null));
+            ensureFreshScreenAndRun(() -> startVisionAnalysis("custom", text, null));
+        }
+    }
+
+    private boolean hasSilentCapturePerm() {
+        return getContext().checkSelfPermission("android.permission.READ_FRAME_BUFFER")
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * When READ_FRAME_BUFFER is available, always captures the live screen at the exact moment
+     * the user triggers a radial orb action (so scrolling after summoning works seamlessly).
+     * Otherwise falls back cleanly to the system assist screenshot delivered on summon.
+     */
+    private void ensureFreshScreenAndRun(Runnable action) {
+        if (hasSilentCapturePerm()) {
+            recaptureAndRun(action);
+        } else {
+            ensureScreenAndRun(action);
         }
     }
 
@@ -935,7 +891,7 @@ final class UdonAssistSession extends VoiceInteractionSession
         String prompt = ModelClient.buildTaskPromptWithContext(
                 userIntent, mScreenContext.toPromptSummary(), lastVisionResult);
         AssistantService.startTask(getContext(), prompt);
-        setUiMode(UiMode.PILL);
+        setUiMode(UiMode.ORB);
         Toast.makeText(getContext(), "已派发至独立隐藏屏后台代办，主屏不受打扰",
                 Toast.LENGTH_SHORT).show();
     }
@@ -958,7 +914,6 @@ final class UdonAssistSession extends VoiceInteractionSession
                 mCapturedScreen, cropRect, maxEdge, quality);
         mActiveImageB64 = enc.jpegBase64;
 
-        // Lightweight thumbnail for result sheet preview
         if (mActiveThumb != null && !mActiveThumb.isRecycled() && mActiveThumb != mCapturedScreen) {
             mActiveThumb.recycle();
         }
@@ -1015,11 +970,11 @@ final class UdonAssistSession extends VoiceInteractionSession
 
     private void setUiMode(UiMode mode) {
         mMode = mode;
-        if (mode != UiMode.DOCK && mode != UiMode.RESULT_SHEET) {
+        if (mode != UiMode.CHAT_BAR && mode != UiMode.RESULT_SHEET) {
             setOverlayFocusable(false);
         }
-        mDockWrap.setVisibility(mode == UiMode.DOCK ? View.VISIBLE : View.GONE);
-        mPillWrap.setVisibility(mode == UiMode.PILL ? View.VISIBLE : View.GONE);
+        mOrbView.setVisibility(mode == UiMode.ORB ? View.VISIBLE : View.GONE);
+        mChatBarWrap.setVisibility(mode == UiMode.CHAT_BAR ? View.VISIBLE : View.GONE);
         if (mode != UiMode.SELECTING) mRegionView.hide();
         if (mode != UiMode.TRANSLATE_OVERLAY) mTranslationView.hide();
         if (mode != UiMode.RESULT_SHEET) mResultSheet.hide();
@@ -1027,10 +982,13 @@ final class UdonAssistSession extends VoiceInteractionSession
     }
 
     private void applyInsetsToChildren() {
-        if (mDockWrap != null) {
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mDockWrap.getLayoutParams();
+        if (mOrbView != null) {
+            mOrbView.updateInsets(mInsetTop, mInsetBottom);
+        }
+        if (mChatBarWrap != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mChatBarWrap.getLayoutParams();
             lp.bottomMargin = mInsetBottom + dp(12);
-            mDockWrap.setLayoutParams(lp);
+            mChatBarWrap.setLayoutParams(lp);
         }
         if (mResultSheet != null) {
             mResultSheet.updateInsets(mInsetBottom);
