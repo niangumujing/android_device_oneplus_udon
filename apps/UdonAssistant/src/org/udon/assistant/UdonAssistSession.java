@@ -1081,6 +1081,10 @@ final class UdonAssistSession extends VoiceInteractionSession
         final int maxEdge = 360;
 
         mWork.submit(() -> {
+            // Wait ~160ms so the dismissed RegionSelectOverlayView has fully left the compositor
+            // before frame 0 is captured.
+            SystemClock.sleep(160);
+            if (!mGifRecording || mGifRecGen.get() != gen) return;
             List<Bitmap> frames = new ArrayList<>(maxFrames);
             long startElapsed = SystemClock.elapsedRealtime();
             try {
