@@ -67,8 +67,9 @@ final class FloatingOrbMenuView extends View {
 
     // Geometry
     private final float mOrbRadius;
-    private final float mItemRadius;
-    private final float mArcRadius;
+    private float mItemRadius;
+    private float mArcRadius;
+    private boolean mHideLabels = false;
     private final float mCloseRadius;
     private final float mEdgeMargin;
 
@@ -134,11 +135,10 @@ final class FloatingOrbMenuView extends View {
         mTheme = theme;
         mListener = listener;
 
-        mOrbRadius = dp(27);
-        mItemRadius = dp(24);
-        mArcRadius = dp(148);
-        mCloseRadius = dp(26);
-        mEdgeMargin = dp(10);
+        mOrbRadius = dp(24);
+        mCloseRadius = dp(24);
+        mEdgeMargin = dp(9);
+        refreshCompactMetrics();
 
         mItems = new MenuItem[]{
                 new MenuItem("translate", "翻译", "截屏翻译", loadIcon(R.drawable.ic_orb_translate)),
@@ -162,7 +162,7 @@ final class FloatingOrbMenuView extends View {
         mBeamPaint.setStrokeWidth(dp(2.2f));
         mBeamPaint.setStrokeCap(Paint.Cap.ROUND);
 
-        mShortLabelPaint.setTextSize(sp(10.5f));
+        mShortLabelPaint.setTextSize(sp(9.5f));
         mShortLabelPaint.setTypeface(UdonTheme.FONT_MEDIUM);
         mShortLabelPaint.setTextAlign(Paint.Align.CENTER);
 
@@ -191,7 +191,19 @@ final class FloatingOrbMenuView extends View {
         invalidate();
     }
 
+    private void refreshCompactMetrics() {
+        mHideLabels = TaskStore.isOrbHideLabels(getContext());
+        if (mHideLabels) {
+            mItemRadius = dp(19);
+            mArcRadius = dp(92);
+        } else {
+            mItemRadius = dp(20);
+            mArcRadius = dp(116);
+        }
+    }
+
     void resetToOrb() {
+        refreshCompactMetrics();
         mMenuOpen = false;
         mStickyOpen = false;
         mDraggingOrb = false;
@@ -277,6 +289,7 @@ final class FloatingOrbMenuView extends View {
     }
 
     private void openMenu(boolean sticky) {
+        refreshCompactMetrics();
         mMenuOpen = true;
         mStickyOpen = sticky;
         mHoveredIndex = -1;
@@ -349,24 +362,24 @@ final class FloatingOrbMenuView extends View {
 
         // Base angle faces screen interior: left (180 deg) when docked right; right (0 deg) when left.
         // Order items naturally from top to bottom on both edges.
-        double spanDeg = 168.0;
+        double spanDeg = mHideLabels ? 162.0 : 166.0;
         int n = mItems.length;
         float vRatio = anchorY / Math.max(1f, h);
         double tilt = 0.0;
-        if (vRatio < 0.30f) tilt = 16.0;
-        else if (vRatio > 0.72f) tilt = -16.0;
+        if (vRatio < 0.28f) tilt = 16.0;
+        else if (vRatio > 0.74f) tilt = -16.0;
 
         double topDeg = mOnRight ? (180.0 + spanDeg / 2.0 - tilt) : (-spanDeg / 2.0 + tilt);
         double stepDeg = mOnRight ? (-spanDeg / (n - 1)) : (spanDeg / (n - 1));
 
-        float margin = mItemRadius + dp(14);
+        float margin = mItemRadius + dp(10);
         for (int i = 0; i < n; i++) {
             double rad = Math.toRadians(topDeg + i * stepDeg);
             float ix = (float) (anchorX + Math.cos(rad) * mArcRadius);
             float iy = (float) (anchorY + Math.sin(rad) * mArcRadius);
             mItems[i].cx = Math.max(margin, Math.min(w - margin, ix));
-            mItems[i].cy = Math.max(mInsetTop + mItemRadius + dp(20),
-                    Math.min(h - mInsetBottom - mItemRadius - dp(38), iy));
+            mItems[i].cy = Math.max(mInsetTop + mItemRadius + dp(16),
+                    Math.min(h - mInsetBottom - mItemRadius - dp(32), iy));
         }
     }
 
@@ -536,7 +549,7 @@ final class FloatingOrbMenuView extends View {
 
             // Crisp icon centered in the glass sphere
             if (item.icon != null) {
-                int half = Math.round(dp(11.5f) * (hovered ? 1.12f : 1f));
+                int half = Math.round(dp(9.5f) * (hovered ? 1.14f : 1f));
                 item.icon.setBounds(
                         Math.round(ix) - half, Math.round(iy) - half,
                         Math.round(ix) + half, Math.round(iy) + half);
@@ -547,15 +560,15 @@ final class FloatingOrbMenuView extends View {
                 item.icon.draw(canvas);
             }
 
-            // Compact frosted pill directly under each icon so labels stay crisp over any page text
-            if (p > 0.55f) {
+            // Compact frosted pill directly under each icon (hidden when compact icon-only mode is on)
+            if (!mHideLabels && p > 0.55f) {
                 int la = Math.round(a * Math.min(1f, (p - 0.55f) / 0.45f));
-                float labelY = iy + r + dp(12.5f);
+                float labelY = iy + r + dp(11f);
                 float tw = mShortLabelPaint.measureText(item.shortLabel);
-                float padH = dp(7);
-                float padV = dp(2.5f);
-                mTempRectF.set(ix - tw / 2f - padH, labelY - sp(9.5f) - padV,
-                        ix + tw / 2f + padH, labelY + dp(3) + padV);
+                float padH = dp(6);
+                float padV = dp(2f);
+                mTempRectF.set(ix - tw / 2f - padH, labelY - sp(8.5f) - padV,
+                        ix + tw / 2f + padH, labelY + dp(2.5f) + padV);
                 mShortLabelBgPaint.setColor(hovered
                         ? Color.argb(Math.round(230 * la / 255f), 212, 91, 53)
                         : (mTheme.isDark

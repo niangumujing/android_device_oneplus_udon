@@ -146,6 +146,18 @@ final class TaskStore {
                 .apply();
     }
 
+    /** Hide text labels under radial orb menu icons for a tighter, ultra-compact ring. */
+    static boolean isOrbHideLabels(Context context) {
+        return context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("orb_hide_labels", false);
+    }
+
+    static void setOrbHideLabels(Context context, boolean hide) {
+        context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("orb_hide_labels", hide)
+                .apply();
+    }
+
     static void saveModelConfig(Context context, String endpoint, String model, String apiKey)
             throws Exception {
         context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()

@@ -137,6 +137,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
     private LinearLayout mSettingsOverlay;
     private final TextView[] mThemeButtons = new TextView[3];
     private final TextView[] mLangButtons = new TextView[4];
+    private final TextView[] mOrbLabelButtons = new TextView[2];
     private EditText mEndpointInput;
     private EditText mModelInput;
     private EditText mApiKeyInput;
@@ -937,8 +938,33 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         }
         LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lLp.bottomMargin = dp(12);
+        lLp.bottomMargin = dp(10);
         wakeCard.addView(langSeg, lLp);
+
+        wakeCard.addView(fieldLabel("悬浮球菜单样式"));
+        LinearLayout orbStyleSeg = new LinearLayout(this);
+        orbStyleSeg.setOrientation(LinearLayout.HORIZONTAL);
+        orbStyleSeg.setBackground(roundRect(cSurfaceAlt, Color.TRANSPARENT, dp(12)));
+        orbStyleSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        String[] orbStyleLabels = {"图标 + 文字", "纯图标（更小圈）"};
+        for (int i = 0; i < 2; i++) {
+            final boolean hide = (i == 1);
+            TextView tv = new TextView(this);
+            tv.setText(orbStyleLabels[i]);
+            tv.setGravity(Gravity.CENTER);
+            tv.setTextSize(12.5f);
+            tv.setPadding(0, dp(8), 0, dp(8));
+            tv.setOnClickListener(v -> {
+                TaskStore.setOrbHideLabels(this, hide);
+                updateOrbLabelButtons();
+            });
+            mOrbLabelButtons[i] = tv;
+            orbStyleSeg.addView(tv, weightedLp(1f, 0, 0));
+        }
+        LinearLayout.LayoutParams osLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        osLp.bottomMargin = dp(12);
+        wakeCard.addView(orbStyleSeg, osLp);
 
         LinearLayout wakeBtnRow = new LinearLayout(this);
         wakeBtnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1219,12 +1245,25 @@ public final class MainActivity extends Activity implements AssistantService.Sta
     private void openSettings() {
         updateThemeButtons();
         updateLangButtons();
+        updateOrbLabelButtons();
         refreshSettingsFields();
         refreshDiagnostics();
         mSettingsOpen = true;
         mSettingsOverlay.setVisibility(View.VISIBLE);
         mSettingsOverlay.setAlpha(0f);
         mSettingsOverlay.animate().alpha(1f).setDuration(160).start();
+    }
+
+    private void updateOrbLabelButtons() {
+        boolean hide = TaskStore.isOrbHideLabels(this);
+        for (int i = 0; i < 2; i++) {
+            if (mOrbLabelButtons[i] == null) continue;
+            boolean sel = (i == (hide ? 1 : 0));
+            mOrbLabelButtons[i].setTextColor(sel ? cTextPrimary : cTextSecondary);
+            mOrbLabelButtons[i].setTypeface(sel ? FONT_MEDIUM : FONT_REGULAR);
+            mOrbLabelButtons[i].setBackground(sel
+                    ? roundRect(cSurface, Color.TRANSPARENT, dp(9)) : null);
+        }
     }
 
     private void updateLangButtons() {
