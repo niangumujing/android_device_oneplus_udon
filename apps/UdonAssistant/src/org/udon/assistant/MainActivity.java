@@ -344,8 +344,8 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         mWelcomeView.setGravity(Gravity.CENTER);
         mWelcomeView.setPadding(dp(32), dp(12), dp(32), dp(52));
 
-        View heroAvatar = chibiAvatar(dp(136), true);
-        LinearLayout.LayoutParams bmLp = new LinearLayout.LayoutParams(dp(136), dp(136));
+        View heroAvatar = chibiAvatar(dp(148), true, R.drawable.udon_chibi_avatar);
+        LinearLayout.LayoutParams bmLp = new LinearLayout.LayoutParams(dp(148), dp(148));
         bmLp.bottomMargin = dp(22);
         mWelcomeView.addView(heroAvatar, bmLp);
 
@@ -406,7 +406,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         assistHeader.setOrientation(LinearLayout.HORIZONTAL);
         assistHeader.setGravity(Gravity.CENTER_VERTICAL);
 
-        View assistAvatar = chibiAvatar(dp(28), false);
+        View assistAvatar = chibiAvatar(dp(28), false, R.drawable.udon_chibi_mini);
         LinearLayout.LayoutParams amLp = new LinearLayout.LayoutParams(dp(28), dp(28));
         amLp.rightMargin = dp(10);
         assistHeader.addView(assistAvatar, amLp);
@@ -663,7 +663,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        View mark = chibiAvatar(dp(34), false);
+        View mark = chibiAvatar(dp(34), false, R.drawable.udon_chibi_mini);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(dp(34), dp(34));
         mLp.rightMargin = dp(10);
         header.addView(mark, mLp);
@@ -1408,7 +1408,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
     // ---- Clean Swiss-Minimalist UI primitives ----
 
     /** Clean circular chibi character avatar with whisper-thin neutral frame (no neon glow). */
-    private View chibiAvatar(int sizePx, boolean elevated) {
+    private View chibiAvatar(int sizePx, boolean elevated, int drawableRes) {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackground(roundRect(cSurface, cHairline, sizePx / 2));
         int pad = elevated ? dp(3) : dp(1);
@@ -1418,7 +1418,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         }
 
         ImageView iv = new ImageView(this);
-        iv.setImageResource(R.drawable.udon_chibi_avatar);
+        iv.setImageResource(drawableRes);
         iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         iv.setClipToOutline(true);
         iv.setOutlineProvider(new ViewOutlineProvider() {
