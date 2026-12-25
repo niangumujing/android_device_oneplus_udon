@@ -136,6 +136,51 @@ final class ScreenCapturer {
         }
     }
 
+    /**
+     * Fast GPU-cropped, downscaled capture of a single region for Live Photo / animated GIF
+     * sticker recording. Never hides the overlay because the recording viewfinder border is
+     * drawn strictly OUTSIDE {@code cropRect}.
+     */
+    static Bitmap captureRegionSync(Context context, Rect cropRect, int maxEdge) {
+        if (cropRect == null || cropRect.isEmpty()) return null;
+        if (context != null
+                && context.checkSelfPermission("android.permission.READ_FRAME_BUFFER")
+                        != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        try {
+            IWindowManager wm = WindowManagerGlobal.getWindowManagerService();
+            if (wm == null) return null;
+            int longest = Math.max(cropRect.width(), cropRect.height());
+            float scale = longest > maxEdge ? ((float) maxEdge / longest) : 1.0f;
+            ScreenCaptureInternal.SynchronousScreenCaptureListener listener =
+                    ScreenCaptureInternal.createSyncCaptureListener();
+            ScreenCaptureInternal.CaptureArgs args =
+                    new ScreenCaptureInternal.CaptureArgs.Builder<>()
+                            .setSourceCrop(cropRect)
+                            .setFrameScale(scale)
+                            .setIncludeSystemOverlays(false)
+                            .build();
+            wm.captureDisplay(Display.DEFAULT_DISPLAY, args, listener);
+            ScreenCaptureInternal.ScreenshotHardwareBuffer buf = listener.getBuffer();
+            if (buf == null) return null;
+            try {
+                if (buf.containsSecureLayers()) return null;
+                Bitmap hw = buf.asBitmap();
+                if (hw == null) return null;
+                Bitmap soft = toSoftwareBitmap(hw);
+                if (soft != hw) hw.recycle();
+                return soft;
+            } finally {
+                HardwareBuffer raw = buf.getHardwareBuffer();
+                if (raw != null) raw.close();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "captureRegionSync failed: " + t.getMessage());
+            return null;
+        }
+    }
+
     /** Ensures any incoming screenshot Bitmap (including HARDWARE bitmaps) is software-readable. */
     static Bitmap toSoftwareBitmap(Bitmap src) {
         if (src == null || src.isRecycled()) return null;

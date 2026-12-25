@@ -100,7 +100,9 @@ final class RegionSelectOverlayView extends FrameLayout {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        row.addView(chip("翻译", true, () -> dispatchAction("translate")));
+        row.addView(chip("存图", true, () -> dispatchAction("save_img")));
+        row.addView(chip("录动图", true, () -> dispatchAction("record_gif")));
+        row.addView(chip("翻译", false, () -> dispatchAction("translate")));
         row.addView(chip("识图", false, () -> dispatchAction("explain")));
         row.addView(chip("提文字", false, () -> dispatchAction("ocr")));
         row.addView(chip("解题", false, () -> dispatchAction("solve")));

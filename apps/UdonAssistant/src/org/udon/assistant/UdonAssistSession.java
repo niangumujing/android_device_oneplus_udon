@@ -10,9 +10,11 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Rect;
 import android.graphics.Region;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.service.voice.VoiceInteractionSession;
 import android.util.Log;
 import android.view.Gravity;
@@ -56,6 +58,7 @@ final class UdonAssistSession extends VoiceInteractionSession
         ORB,
         CHAT_BAR,
         SELECTING,
+        LIVE_STICKER,
         TRANSLATE_OVERLAY,
         RESULT_SHEET
     }
@@ -74,8 +77,11 @@ final class UdonAssistSession extends VoiceInteractionSession
     private TextView mChatBgStatus;
 
     private RegionSelectOverlayView mRegionView;
+    private LiveStickerOverlayView mLiveStickerView;
     private TranslationOverlayView mTranslationView;
     private AssistResultSheet mResultSheet;
+    private volatile boolean mGifRecording = false;
+    private final AtomicLong mGifRecGen = new AtomicLong();
 
     private UiMode mMode = UiMode.ORB;
     private boolean mChatTaskMode = false; // false = 识屏对话, true = 后台代办
@@ -170,7 +176,11 @@ final class UdonAssistSession extends VoiceInteractionSession
                     @Override
                     public void onActionSelected(String action, Rect cropRect) {
                         mRegionView.hide();
-                        if ("translate".equals(action)) {
+                        if ("save_img".equals(action)) {
+                            saveCroppedStaticSticker(cropRect);
+                        } else if ("record_gif".equals(action)) {
+                            startLiveGifRecording(cropRect);
+                        } else if ("translate".equals(action)) {
                             mActiveCropRect = cropRect;
                             runTranslationOnCurrentBitmap(
                                     TaskStore.getTranslateTargetLang(getContext()), false);
@@ -197,6 +207,45 @@ final class UdonAssistSession extends VoiceInteractionSession
                     }
                 });
         mRoot.addView(mRegionView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Layer 2.5: Touch-through Live Photo GIF recorder & Gallery save confirmation pill
+        mLiveStickerView = new LiveStickerOverlayView(getContext(), mTheme,
+                new LiveStickerOverlayView.Listener() {
+                    @Override
+                    public void onStopRecording() {
+                        mGifRecording = false;
+                    }
+
+                    @Override
+                    public void onCancelRecording() {
+                        mGifRecGen.incrementAndGet();
+                        mGifRecording = false;
+                        setUiMode(UiMode.ORB);
+                    }
+
+                    @Override
+                    public void onShareSaved(Uri uri, String mimeType) {
+                        setUiMode(UiMode.ORB);
+                        StickerMediaSaver.shareSticker(getContext(), uri, mimeType);
+                    }
+
+                    @Override
+                    public void onReselect() {
+                        openRegionSelector(hasSilentCapturePerm());
+                    }
+
+                    @Override
+                    public void onDoneToOrb() {
+                        setUiMode(UiMode.ORB);
+                    }
+
+                    @Override
+                    public void onTouchableAreaChanged() {
+                        requestInsetsRefresh();
+                    }
+                });
+        mRoot.addView(mLiveStickerView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Layer 3: Half-height comparison / vision / summary result sheet
@@ -405,6 +454,8 @@ final class UdonAssistSession extends VoiceInteractionSession
     public void onHide() {
         super.onHide();
         mReqGen.incrementAndGet();
+        mGifRecGen.incrementAndGet();
+        mGifRecording = false;
         mModel.cancel();
         setOverlayFocusable(false);
         AssistantService.setListener(null);
@@ -413,6 +464,8 @@ final class UdonAssistSession extends VoiceInteractionSession
     @Override
     public void onDestroy() {
         mReqGen.incrementAndGet();
+        mGifRecGen.incrementAndGet();
+        mGifRecording = false;
         mModel.cancel();
         AssistantService.setListener(null);
         recycleCapturedScreen();
@@ -483,6 +536,8 @@ final class UdonAssistSession extends VoiceInteractionSession
             mOrbView.collectTouchableRects(rects);
         } else if (mMode == UiMode.CHAT_BAR) {
             addViewRect(mChatBarWrap, rects);
+        } else if (mMode == UiMode.LIVE_STICKER) {
+            mLiveStickerView.collectTouchableRects(rects);
         } else if (mMode == UiMode.TRANSLATE_OVERLAY) {
             mTranslationView.collectTouchableRects(rects);
         } else if (mMode == UiMode.RESULT_SHEET) {
@@ -968,10 +1023,135 @@ final class UdonAssistSession extends VoiceInteractionSession
         closeSessionGracefully();
     }
 
+    private void saveCroppedStaticSticker(Rect cropRect) {
+        if (mCapturedScreen == null || mCapturedScreen.isRecycled()) {
+            Toast.makeText(getContext(), "当前屏幕图像已释放，请重新框选", Toast.LENGTH_SHORT).show();
+            setUiMode(UiMode.ORB);
+            return;
+        }
+        final Bitmap snapshot = mCapturedScreen.copy(Bitmap.Config.ARGB_8888, false);
+        final Rect crop = cropRect != null ? new Rect(cropRect) : null;
+        mWork.submit(() -> {
+            try {
+                StickerMediaSaver.SaveResult res =
+                        StickerMediaSaver.saveStaticSticker(getContext(), snapshot, crop);
+                mMain.post(() -> {
+                    setUiMode(UiMode.LIVE_STICKER);
+                    mLiveStickerView.showSavedResult(res, mInsetTop);
+                });
+            } catch (Exception e) {
+                Log.e(TAG, "saveCroppedStaticSticker failed", e);
+                mMain.post(() -> {
+                    Toast.makeText(getContext(), "保存失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    setUiMode(UiMode.ORB);
+                });
+            } finally {
+                if (snapshot != null && !snapshot.isRecycled()) {
+                    snapshot.recycle();
+                }
+            }
+        });
+    }
+
+    private void startLiveGifRecording(Rect cropRect) {
+        if (cropRect == null || cropRect.isEmpty()) {
+            setUiMode(UiMode.ORB);
+            return;
+        }
+        if (!hasSilentCapturePerm()) {
+            Toast.makeText(getContext(),
+                    "录制实况动图需要系统无感截屏权限（READ_FRAME_BUFFER），请刷入完整系统镜像；静态「存图」可直接用",
+                    Toast.LENGTH_LONG).show();
+            setUiMode(UiMode.ORB);
+            return;
+        }
+
+        final long gen = mGifRecGen.incrementAndGet();
+        mGifRecording = true;
+        final Rect screenCrop = new Rect(cropRect);
+        final Rect viewCrop = mapScreenCropToViewRect(screenCrop);
+
+        setUiMode(UiMode.LIVE_STICKER);
+        mLiveStickerView.showRecording(viewCrop, mInsetTop, mInsetBottom);
+
+        // Capture up to 4.0 seconds at ~10 fps (<=360px longest edge) directly via SurfaceFlinger
+        final int frameIntervalMs = 100;
+        final int maxFrames = 40;
+        final float maxSec = 4.0f;
+        final int maxEdge = 360;
+
+        mWork.submit(() -> {
+            List<Bitmap> frames = new ArrayList<>(maxFrames);
+            long startElapsed = SystemClock.elapsedRealtime();
+            try {
+                while (mGifRecording && mGifRecGen.get() == gen && frames.size() < maxFrames) {
+                    long tickStart = SystemClock.elapsedRealtime();
+                    Bitmap frame = ScreenCapturer.captureRegionSync(getContext(), screenCrop, maxEdge);
+                    if (frame != null) {
+                        frames.add(frame);
+                        final int count = frames.size();
+                        final float sec = Math.min(maxSec,
+                                (SystemClock.elapsedRealtime() - startElapsed) / 1000f);
+                        mMain.post(() -> {
+                            if (mGifRecGen.get() == gen) {
+                                mLiveStickerView.updateRecordingProgress(count, sec, maxSec);
+                            }
+                        });
+                    }
+                    long spent = SystemClock.elapsedRealtime() - tickStart;
+                    long wait = frameIntervalMs - spent;
+                    if (wait > 5 && mGifRecording && mGifRecGen.get() == gen) {
+                        SystemClock.sleep(wait);
+                    }
+                }
+                if (mGifRecGen.get() != gen) return;
+                if (frames.isEmpty()) {
+                    mMain.post(() -> {
+                        Toast.makeText(getContext(), "未捕获到动态画面（页面可能受隐私保护）",
+                                Toast.LENGTH_SHORT).show();
+                        setUiMode(UiMode.ORB);
+                    });
+                    return;
+                }
+                mMain.post(() -> {
+                    if (mGifRecGen.get() == gen) mLiveStickerView.showEncoding();
+                });
+                StickerMediaSaver.SaveResult res =
+                        StickerMediaSaver.saveAnimatedGifSticker(getContext(), frames, frameIntervalMs);
+                if (mGifRecGen.get() != gen) return;
+                mMain.post(() -> {
+                    if (mGifRecGen.get() == gen) {
+                        setUiMode(UiMode.LIVE_STICKER);
+                        mLiveStickerView.showSavedResult(res, mInsetTop);
+                    }
+                });
+            } catch (Exception e) {
+                Log.e(TAG, "startLiveGifRecording failed", e);
+                if (mGifRecGen.get() == gen) {
+                    mMain.post(() -> {
+                        Toast.makeText(getContext(), "生成动图失败：" + e.getMessage(),
+                                Toast.LENGTH_SHORT).show();
+                        setUiMode(UiMode.ORB);
+                    });
+                }
+            } finally {
+                mGifRecording = false;
+                for (Bitmap b : frames) {
+                    if (b != null && !b.isRecycled()) b.recycle();
+                }
+            }
+        });
+    }
+
     private void setUiMode(UiMode mode) {
         mMode = mode;
         if (mode != UiMode.CHAT_BAR && mode != UiMode.RESULT_SHEET) {
             setOverlayFocusable(false);
+        }
+        if (mode != UiMode.LIVE_STICKER) {
+            mGifRecGen.incrementAndGet();
+            mGifRecording = false;
+            mLiveStickerView.hide();
         }
         mOrbView.setVisibility(mode == UiMode.ORB ? View.VISIBLE : View.GONE);
         mChatBarWrap.setVisibility(mode == UiMode.CHAT_BAR ? View.VISIBLE : View.GONE);
