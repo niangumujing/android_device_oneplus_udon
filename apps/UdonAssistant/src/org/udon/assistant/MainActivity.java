@@ -1418,7 +1418,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
 
             mStepRailWrap.setVisibility(View.GONE);
             mResultBodyText.setVisibility(r.completed.isEmpty() ? View.GONE : View.VISIBLE);
-            mResultBodyText.setText(r.completed);
+            mResultBodyText.setText(MarkdownText.format(r.completed, cSurfaceAlt));
             mUnfinishedNotice.setVisibility(r.unfinished.isEmpty() ? View.GONE : View.VISIBLE);
             mUnfinishedNotice.setText(r.unfinished);
 
@@ -1473,7 +1473,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         }
 
         mResultBodyText.setVisibility(s.completedText.isEmpty() ? View.GONE : View.VISIBLE);
-        mResultBodyText.setText(s.completedText);
+        mResultBodyText.setText(MarkdownText.format(s.completedText, cSurfaceAlt));
         mUnfinishedNotice.setVisibility(s.unfinishedText.isEmpty() ? View.GONE : View.VISIBLE);
         mUnfinishedNotice.setText(s.unfinishedText);
 

@@ -76,20 +76,24 @@ final class ScreenCapturer {
         }
         MAIN.post(() -> {
             final int prevVisibility = overlayRoot != null ? overlayRoot.getVisibility() : View.GONE;
+            final float prevAlpha = overlayRoot != null ? overlayRoot.getAlpha() : 1f;
             if (overlayRoot != null && prevVisibility == View.VISIBLE) {
+                overlayRoot.setAlpha(0f);
                 overlayRoot.setVisibility(View.INVISIBLE);
+                overlayRoot.invalidate();
             }
-            // Wait two choreographer ticks to ensure SurfaceFlinger commits the hidden frame.
-            Choreographer.getInstance().postFrameCallback(t1 ->
-                    Choreographer.getInstance().postFrameCallback(t2 -> IO.submit(() -> {
-                        CaptureOutcome outcome = captureDisplaySync();
-                        MAIN.post(() -> {
-                            if (overlayRoot != null && prevVisibility == View.VISIBLE) {
-                                overlayRoot.setVisibility(View.VISIBLE);
-                            }
-                            callback.onCaptured(outcome);
-                        });
-                    })));
+            // Allow SurfaceFlinger to commit the cleared overlay buffer before capturing so
+            // our own orb / radial menu never leaks into screenshots or AI screen summaries.
+            MAIN.postDelayed(() -> Choreographer.getInstance().postFrameCallback(t -> IO.submit(() -> {
+                CaptureOutcome outcome = captureDisplaySync();
+                MAIN.post(() -> {
+                    if (overlayRoot != null && prevVisibility == View.VISIBLE) {
+                        overlayRoot.setAlpha(prevAlpha);
+                        overlayRoot.setVisibility(View.VISIBLE);
+                    }
+                    callback.onCaptured(outcome);
+                });
+            })), 110);
         });
     }
 

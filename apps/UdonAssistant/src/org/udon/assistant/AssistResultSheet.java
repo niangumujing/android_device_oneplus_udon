@@ -68,9 +68,11 @@ final class AssistResultSheet extends FrameLayout {
 
         mCard = new LinearLayout(context);
         mCard.setOrientation(LinearLayout.VERTICAL);
-        mCard.setBackground(UdonTheme.roundRect(
-                theme.surfaceElevated, theme.hairline, dp(1), dp(24)));
-        mCard.setElevation(dp(12));
+        // 100% opaque crisp reading surface so underlying page text never bleeds through.
+        int sheetBg = theme.isDark ? Color.parseColor("#FF17171D") : Color.parseColor("#FFFAF9F5");
+        int sheetBorder = theme.isDark ? Color.parseColor("#32323C") : Color.parseColor("#DFDCD4");
+        mCard.setBackground(UdonTheme.roundRect(sheetBg, sheetBorder, dp(1), dp(24)));
+        mCard.setElevation(dp(14));
         mCard.setPadding(dp(16), dp(10), dp(16), dp(12));
         mCard.setClickable(true);
 
@@ -422,10 +424,10 @@ final class AssistResultSheet extends FrameLayout {
 
     private void addPlainParagraph(String text) {
         TextView tv = new TextView(getContext());
-        tv.setText(text);
+        tv.setText(MarkdownText.format(text, mTheme.surfaceAlt));
         tv.setTextColor(mTheme.textPrimary);
         tv.setTextSize(14.5f);
-        tv.setLineSpacing(dp(3), 1.18f);
+        tv.setLineSpacing(dp(4), 1.22f);
         tv.setTextIsSelectable(true);
         tv.setPadding(dp(2), dp(4), dp(2), dp(10));
         mBodyContainer.addView(tv);
