@@ -4,10 +4,12 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,6 +17,9 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Full-screen region selection overlay over a frozen screenshot.
@@ -42,11 +47,14 @@ final class RegionSelectOverlayView extends FrameLayout {
     private final TextView mHintPill;
 
     private Bitmap mScreenBitmap;
+    private final List<RectF> mDetectedInView = new ArrayList<>();
+    private final List<Rect> mDetectedInScreen = new ArrayList<>();
     private final RectF mSel = new RectF();
     private boolean mHasSelection = false;
     private int mDragMode = MODE_NONE;
     private float mDownX;
     private float mDownY;
+    private boolean mMovedSinceDown = false;
     private final RectF mStartSel = new RectF();
 
     RegionSelectOverlayView(Context context, UdonTheme theme, Listener listener) {
@@ -102,6 +110,7 @@ final class RegionSelectOverlayView extends FrameLayout {
 
         row.addView(chip("存图", true, () -> dispatchAction("save_img")));
         row.addView(chip("录动图", true, () -> dispatchAction("record_gif")));
+        row.addView(chip("贴边", false, this::tightenSelectionToImageEdges));
         row.addView(chip("翻译", false, () -> dispatchAction("translate")));
         row.addView(chip("识图", false, () -> dispatchAction("explain")));
         row.addView(chip("提文字", false, () -> dispatchAction("ocr")));
@@ -133,10 +142,13 @@ final class RegionSelectOverlayView extends FrameLayout {
         return tv;
     }
 
-    void show(Bitmap screenshot, int insetTop, int insetBottom) {
+    void show(Bitmap screenshot, List<Rect> assistImageBounds, int insetTop, int insetBottom) {
         mScreenBitmap = screenshot;
         mHasSelection = false;
         mSel.setEmpty();
+        mDetectedInScreen.clear();
+        mDetectedInView.clear();
+
         LayoutParams hlp = (LayoutParams) mHintPill.getLayoutParams();
         hlp.topMargin = insetTop + dp(14);
         mHintPill.setLayoutParams(hlp);
@@ -145,13 +157,34 @@ final class RegionSelectOverlayView extends FrameLayout {
         blp.bottomMargin = insetBottom + dp(20);
         mActionBar.setLayoutParams(blp);
 
-        // Pre-place a generous centered selection box so users can tap immediately or re-drag
+        // Run fast on-device image/sticker region detection (~15ms)
+        if (screenshot != null && !screenshot.isRecycled()) {
+            mDetectedInScreen.addAll(
+                    SmartImageDetector.detectCandidates(screenshot, assistImageBounds));
+        }
+
+        if (!mDetectedInScreen.isEmpty()) {
+            mHintPill.setText("已识别 " + mDetectedInScreen.size()
+                    + " 处图片 · 点一下直接吸附，也可拖拽微调");
+        } else {
+            mHintPill.setText("手指拖拽框选区域 · 或点「贴边」自动去底色");
+        }
+
         post(() -> {
             int w = getWidth();
             int h = getHeight();
-            if (w > 0 && h > 0 && !mHasSelection) {
-                mSel.set(w * 0.12f, h * 0.22f, w * 0.88f, h * 0.64f);
-                mHasSelection = true;
+            if (w <= 0 || h <= 0) return;
+            mapDetectedToView(w, h);
+            if (!mHasSelection) {
+                if (!mDetectedInView.isEmpty()) {
+                    // Auto-snap to the most prominent detected sticker/image (prefer center-lower feed)
+                    RectF best = pickDefaultCandidate(w, h);
+                    mSel.set(best);
+                    mHasSelection = true;
+                } else {
+                    mSel.set(w * 0.12f, h * 0.22f, w * 0.88f, h * 0.64f);
+                    mHasSelection = true;
+                }
                 mCanvasView.invalidate();
             }
         });
@@ -159,9 +192,55 @@ final class RegionSelectOverlayView extends FrameLayout {
         mCanvasView.invalidate();
     }
 
+    private void mapDetectedToView(int vw, int vh) {
+        mDetectedInView.clear();
+        if (mScreenBitmap == null || mScreenBitmap.isRecycled()) return;
+        float sx = (float) vw / mScreenBitmap.getWidth();
+        float sy = (float) vh / mScreenBitmap.getHeight();
+        for (Rect r : mDetectedInScreen) {
+            mDetectedInView.add(new RectF(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy));
+        }
+    }
+
+    private RectF pickDefaultCandidate(int vw, int vh) {
+        RectF best = mDetectedInView.get(0);
+        float bestScore = -1f;
+        float cx = vw * 0.5f;
+        float cy = vh * 0.52f;
+        for (RectF rf : mDetectedInView) {
+            float area = rf.width() * rf.height();
+            float dist = (float) Math.hypot(rf.centerX() - cx, rf.centerY() - cy);
+            float score = area / (1f + dist * 1.4f);
+            if (score > bestScore) {
+                bestScore = score;
+                best = rf;
+            }
+        }
+        return best;
+    }
+
+    private void tightenSelectionToImageEdges() {
+        if (mScreenBitmap == null || mScreenBitmap.isRecycled()) return;
+        Rect cur = computeScreenCropRect();
+        if (cur == null || cur.isEmpty()) return;
+        Rect tight = SmartImageDetector.refineTightBounds(mScreenBitmap, cur);
+        int vw = getWidth();
+        int vh = getHeight();
+        if (tight != null && vw > 0 && vh > 0) {
+            float sx = (float) vw / mScreenBitmap.getWidth();
+            float sy = (float) vh / mScreenBitmap.getHeight();
+            mSel.set(tight.left * sx, tight.top * sy, tight.right * sx, tight.bottom * sy);
+            mHasSelection = true;
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            mCanvasView.invalidate();
+        }
+    }
+
     void hide() {
         setVisibility(GONE);
         mScreenBitmap = null;
+        mDetectedInScreen.clear();
+        mDetectedInView.clear();
     }
 
     private void selectFullScreen() {
@@ -205,6 +284,7 @@ final class RegionSelectOverlayView extends FrameLayout {
         private final Paint mScrimPaint = new Paint();
         private final Paint mBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint mHandlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mCandidatePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Rect mSrcRect = new Rect();
         private final Rect mDstRect = new Rect();
 
@@ -218,6 +298,14 @@ final class RegionSelectOverlayView extends FrameLayout {
             mHandlePaint.setStrokeWidth(dp(4));
             mHandlePaint.setStrokeCap(Paint.Cap.ROUND);
             mHandlePaint.setColor(mTheme.accent);
+            mCandidatePaint.setStyle(Paint.Style.STROKE);
+            mCandidatePaint.setStrokeWidth(dp(1.6f));
+            mCandidatePaint.setColor(Color.parseColor("#CCFFFFFF"));
+            mCandidatePaint.setPathEffect(new DashPathEffect(new float[]{dp(6), dp(5)}, 0));
+        }
+
+        private float dp(float v) {
+            return v * getResources().getDisplayMetrics().density;
         }
 
         @Override
@@ -232,13 +320,27 @@ final class RegionSelectOverlayView extends FrameLayout {
             }
             if (!mHasSelection || mSel.isEmpty()) {
                 canvas.drawRect(0, 0, w, h, mScrimPaint);
-                return;
+            } else {
+                // Dim four sides around selection without extra offscreen layer allocation
+                canvas.drawRect(0, 0, w, mSel.top, mScrimPaint);
+                canvas.drawRect(0, mSel.bottom, w, h, mScrimPaint);
+                canvas.drawRect(0, mSel.top, mSel.left, mSel.bottom, mScrimPaint);
+                canvas.drawRect(mSel.right, mSel.top, w, mSel.bottom, mScrimPaint);
             }
-            // Dim four sides around selection without extra offscreen layer allocation
-            canvas.drawRect(0, 0, w, mSel.top, mScrimPaint);
-            canvas.drawRect(0, mSel.bottom, w, h, mScrimPaint);
-            canvas.drawRect(0, mSel.top, mSel.left, mSel.bottom, mScrimPaint);
-            canvas.drawRect(mSel.right, mSel.top, w, mSel.bottom, mScrimPaint);
+
+            // Draw subtle dashed outlines around all other detected image/sticker regions so users can tap to snap
+            float rCand = dp(8);
+            for (RectF cand : mDetectedInView) {
+                if (mHasSelection && Math.abs(cand.left - mSel.left) < dp(6)
+                        && Math.abs(cand.top - mSel.top) < dp(6)
+                        && Math.abs(cand.right - mSel.right) < dp(6)
+                        && Math.abs(cand.bottom - mSel.bottom) < dp(6)) {
+                    continue;
+                }
+                canvas.drawRoundRect(cand, rCand, rCand, mCandidatePaint);
+            }
+
+            if (!mHasSelection || mSel.isEmpty()) return;
 
             float r = dp(10);
             canvas.drawRoundRect(mSel, r, r, mBorderPaint);
@@ -272,6 +374,7 @@ final class RegionSelectOverlayView extends FrameLayout {
                 case MotionEvent.ACTION_DOWN:
                     mDownX = x;
                     mDownY = y;
+                    mMovedSinceDown = false;
                     mStartSel.set(mSel);
                     if (mHasSelection) {
                         if (near(x, y, mSel.left, mSel.top, hit)) mDragMode = MODE_RESIZE_TL;
@@ -283,16 +386,20 @@ final class RegionSelectOverlayView extends FrameLayout {
                     } else {
                         mDragMode = MODE_NEW;
                     }
-                    if (mDragMode == MODE_NEW) {
-                        mSel.set(x, y, x, y);
-                        mHasSelection = true;
-                    }
                     invalidate();
                     return true;
 
                 case MotionEvent.ACTION_MOVE:
                     float dx = x - mDownX;
                     float dy = y - mDownY;
+                    if (!mMovedSinceDown && Math.hypot(dx, dy) > dp(8)) {
+                        mMovedSinceDown = true;
+                        if (mDragMode == MODE_NEW) {
+                            mSel.set(mDownX, mDownY, x, y);
+                            mHasSelection = true;
+                        }
+                    }
+                    if (!mMovedSinceDown) return true;
                     if (mDragMode == MODE_NEW) {
                         mSel.set(
                                 clamp(Math.min(mDownX, x), 0, w),
@@ -321,8 +428,15 @@ final class RegionSelectOverlayView extends FrameLayout {
 
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (mSel.width() < minSize || mSel.height() < minSize) {
-                        // Tiny tap resets to a convenient centered box
+                    if (!mMovedSinceDown) {
+                        // Single tap: snap cleanly onto whichever detected image/sticker was tapped!
+                        RectF tapped = findCandidateAt(x, y);
+                        if (tapped != null) {
+                            mSel.set(tapped);
+                            mHasSelection = true;
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        }
+                    } else if (mSel.width() < minSize || mSel.height() < minSize) {
                         float halfW = Math.min(w * 0.35f, dp(140));
                         float halfH = Math.min(h * 0.16f, dp(100));
                         float cx = clamp(x, halfW, w - halfW);
@@ -335,6 +449,23 @@ final class RegionSelectOverlayView extends FrameLayout {
                 default:
                     return false;
             }
+        }
+
+        private RectF findCandidateAt(float x, float y) {
+            RectF best = null;
+            float bestArea = Float.MAX_VALUE;
+            float slop = dp(10);
+            for (RectF rf : mDetectedInView) {
+                if (x >= rf.left - slop && x <= rf.right + slop
+                        && y >= rf.top - slop && y <= rf.bottom + slop) {
+                    float area = rf.width() * rf.height();
+                    if (area < bestArea) {
+                        bestArea = area;
+                        best = rf;
+                    }
+                }
+            }
+            return best;
         }
 
         private boolean near(float x, float y, float tx, float ty, float r) {

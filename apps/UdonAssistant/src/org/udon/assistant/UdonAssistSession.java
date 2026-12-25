@@ -758,7 +758,7 @@ final class UdonAssistSession extends VoiceInteractionSession
     private void openRegionSelector(boolean forceRecapture) {
         Runnable show = () -> {
             setUiMode(UiMode.SELECTING);
-            mRegionView.show(mCapturedScreen, mInsetTop, mInsetBottom);
+            mRegionView.show(mCapturedScreen, mScreenContext.imageBounds, mInsetTop, mInsetBottom);
         };
         if (forceRecapture) {
             recaptureAndRun(show);

@@ -38,19 +38,22 @@ final class AssistContextExtractor {
         final String activityTitle;
         final String webUrl;
         final List<TextNode> textNodes;
+        final List<Rect> imageBounds;
         final String compactText;
 
         ScreenContext(String packageName, String activityTitle, String webUrl,
-                List<TextNode> textNodes, String compactText) {
+                List<TextNode> textNodes, List<Rect> imageBounds, String compactText) {
             this.packageName = packageName;
             this.activityTitle = activityTitle;
             this.webUrl = webUrl;
             this.textNodes = textNodes;
+            this.imageBounds = imageBounds;
             this.compactText = compactText;
         }
 
         boolean isEmpty() {
-            return packageName.isEmpty() && webUrl.isEmpty() && textNodes.isEmpty();
+            return packageName.isEmpty() && webUrl.isEmpty()
+                    && textNodes.isEmpty() && imageBounds.isEmpty();
         }
 
         /** Compact context summary for summarization, Q&A, or background ComputerControl handoff. */
@@ -109,7 +112,7 @@ final class AssistContextExtractor {
     }
 
     static ScreenContext empty() {
-        return new ScreenContext("", "", "", new ArrayList<>(), "");
+        return new ScreenContext("", "", "", new ArrayList<>(), new ArrayList<>(), "");
     }
 
     static ScreenContext extract(VoiceInteractionSession.AssistState state) {
@@ -128,6 +131,7 @@ final class AssistContextExtractor {
         }
 
         List<TextNode> nodes = new ArrayList<>();
+        List<Rect> imageBounds = new ArrayList<>();
         StringBuilder compact = new StringBuilder();
 
         if (structure != null) {
@@ -144,17 +148,19 @@ final class AssistContextExtractor {
                 }
                 AssistStructure.ViewNode root = wn.getRootViewNode();
                 if (root != null) {
-                    traverse(root, wn.getLeft(), wn.getTop(), nodes, compact);
+                    traverse(root, wn.getLeft(), wn.getTop(),
+                            wn.getWidth(), wn.getHeight(), nodes, imageBounds, compact);
                 }
             }
         }
 
-        return new ScreenContext(pkg, title, webUrl, nodes, compact.toString().trim());
+        return new ScreenContext(pkg, title, webUrl, nodes, imageBounds, compact.toString().trim());
     }
 
     private static void traverse(AssistStructure.ViewNode node, int parentX, int parentY,
-            List<TextNode> out, StringBuilder compact) {
-        if (node == null || out.size() >= MAX_ITEMS) return;
+            int winW, int winH, List<TextNode> out, List<Rect> imageBounds,
+            StringBuilder compact) {
+        if (node == null) return;
         if (node.getVisibility() != View.VISIBLE) return;
         if (isPasswordField(node)) return;
 
@@ -164,7 +170,7 @@ final class AssistContextExtractor {
         int height = node.getHeight();
 
         String text = extractSafeText(node);
-        if (!text.isEmpty() && width > 8 && height > 8) {
+        if (out.size() < MAX_ITEMS && !text.isEmpty() && width > 8 && height > 8) {
             Rect rect = new Rect(left, top, left + width, top + height);
             out.add(new TextNode(text, rect));
             if (compact.length() < MAX_SUMMARY_CHARS) {
@@ -173,11 +179,46 @@ final class AssistContextExtractor {
             }
         }
 
+        // Collect candidate image / sticker / Fresco DraweeView bounds for one-tap region snapping
+        if (imageBounds.size() < 32 && looksLikeImageView(node, width, height, winW, winH)) {
+            int l = Math.max(0, left);
+            int t = Math.max(0, top);
+            int r = winW > 0 ? Math.min(winW, left + width) : (left + width);
+            int b = winH > 0 ? Math.min(winH, top + height) : (top + height);
+            if (r - l >= 140 && b - t >= 140) {
+                imageBounds.add(new Rect(l, t, r, b));
+            }
+        }
+
         int childCount = node.getChildCount();
         for (int i = 0; i < childCount; i++) {
-            traverse(node.getChildAt(i), left, top, out, compact);
-            if (out.size() >= MAX_ITEMS) return;
+            traverse(node.getChildAt(i), left, top, winW, winH, out, imageBounds, compact);
         }
+    }
+
+    private static boolean looksLikeImageView(AssistStructure.ViewNode node,
+            int width, int height, int winW, int winH) {
+        if (width < 150 || height < 150) return false;
+        // Skip full-screen background containers and ultra-thin banners
+        if (winW > 0 && winH > 0 && width > winW * 0.94f && height > winH * 0.85f) return false;
+        float ratio = (float) Math.max(width, height) / Math.max(1, Math.min(width, height));
+        if (ratio > 3.6f) return false;
+
+        String cls = node.getClassName() == null ? "" : node.getClassName().toLowerCase();
+        String id = node.getIdEntry() == null ? "" : node.getIdEntry().toLowerCase();
+        if (cls.contains("imageview") || cls.contains("drawee") || cls.contains("gif")
+                || cls.contains("sticker") || cls.contains("emoji") || cls.contains("photo")
+                || cls.contains("picture") || cls.contains("webp") || cls.contains("lottie")) {
+            // Skip tiny circular user avatars (usually <= 145px on 480dpi)
+            if ((id.contains("avatar") || id.contains("head") || id.contains("icon"))
+                    && width < 210 && height < 210) {
+                return false;
+            }
+            return true;
+        }
+        return (id.contains("sticker") || id.contains("emoji") || id.contains("comment_image")
+                || id.contains("photo") || id.contains("pic") || id.contains("gif"))
+                && node.getChildCount() == 0;
     }
 
     private static boolean isPasswordField(AssistStructure.ViewNode node) {
