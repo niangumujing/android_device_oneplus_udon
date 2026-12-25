@@ -2,9 +2,11 @@
 <permissions>
     <privapp-permissions package="org.udon.assistant">
         <permission name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+        <permission name="android.permission.READ_FRAME_BUFFER" />
     </privapp-permissions>
 
     <signature-permissions package="org.udon.assistant">
         <permission name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+        <permission name="android.permission.READ_FRAME_BUFFER" />
     </signature-permissions>
 </permissions>

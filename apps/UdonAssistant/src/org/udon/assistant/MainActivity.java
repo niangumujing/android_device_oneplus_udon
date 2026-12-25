@@ -6,9 +6,10 @@ import android.companion.virtual.VirtualDeviceManager;
 import android.companion.virtual.computercontrol.ComputerControlSession;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.content.res.Configuration;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Outline;
@@ -48,8 +49,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * Light / Dark / System theme switching.
  */
 public final class MainActivity extends Activity implements AssistantService.StateListener {
-    private static final Typeface FONT_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-    private static final Typeface FONT_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+    static final String EXTRA_OPEN_RECORD_ID = "open_record_id";
+    private static final String[] LANG_CODES = {"zh-CN", "en", "ja", "ko"};
+    private static final String[] LANG_LABELS = {"简体中文", "英文", "日文", "韩文"};
+    private static final Typeface FONT_MEDIUM = UdonTheme.FONT_MEDIUM;
+    private static final Typeface FONT_REGULAR = UdonTheme.FONT_REGULAR;
 
     // Resolved palette for current theme (Light Warm Porcelain vs Dark Matte Obsidian)
     private boolean mIsDark;
@@ -132,10 +136,12 @@ public final class MainActivity extends Activity implements AssistantService.Sta
     // Settings overlay
     private LinearLayout mSettingsOverlay;
     private final TextView[] mThemeButtons = new TextView[3];
+    private final TextView[] mLangButtons = new TextView[4];
     private EditText mEndpointInput;
     private EditText mModelInput;
     private EditText mApiKeyInput;
     private TextView mCheckStatusText;
+    private TextView mWakeDiagText;
     private TextView mDiagText;
 
     private int mInsetTop = 0;
@@ -201,45 +207,48 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         applySystemBarAppearance();
         updateModeToggle();
         refreshHeaderModel();
+        handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        String recordId = intent.getStringExtra(EXTRA_OPEN_RECORD_ID);
+        if (recordId != null && !recordId.isEmpty()) {
+            for (TaskStore.TaskRecord r : TaskStore.loadHistory(this)) {
+                if (recordId.equals(r.id)) {
+                    mViewingRecord = r;
+                    mShowWelcome = false;
+                    renderCurrentView(AssistantService.currentState());
+                    return;
+                }
+            }
+        }
     }
 
     private void resolvePalette() {
-        int pref = TaskStore.getThemeMode(this);
-        boolean sysDark = (getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        mIsDark = (pref == 2) || (pref == 0 && sysDark);
-
-        if (mIsDark) {
-            cBg = Color.parseColor("#0D0D0F");
-            cSurface = Color.parseColor("#17171A");
-            cSurfaceAlt = Color.parseColor("#232328");
-            cHairline = Color.parseColor("#27272C");
-            cDrawerBg = Color.parseColor("#111114");
-            cTextPrimary = Color.parseColor("#F4F4F6");
-            cTextSecondary = Color.parseColor("#8E8E96");
-            cTextMuted = Color.parseColor("#5E5E66");
-            cAccent = Color.parseColor("#E2704A");
-            cSendBg = Color.parseColor("#F4F4F6");
-            cSendFg = Color.parseColor("#0D0D0F");
-            cGreen = Color.parseColor("#34D399");
-            cAmber = Color.parseColor("#F59E0B");
-            cRed = Color.parseColor("#F87171");
-        } else {
-            cBg = Color.parseColor("#F7F6F2");
-            cSurface = Color.parseColor("#FFFFFF");
-            cSurfaceAlt = Color.parseColor("#ECEAE3");
-            cHairline = Color.parseColor("#E5E3DC");
-            cDrawerBg = Color.parseColor("#F1EFE9");
-            cTextPrimary = Color.parseColor("#161618");
-            cTextSecondary = Color.parseColor("#6B6A66");
-            cTextMuted = Color.parseColor("#9C9A94");
-            cAccent = Color.parseColor("#D45B35");
-            cSendBg = Color.parseColor("#161618");
-            cSendFg = Color.parseColor("#FFFFFF");
-            cGreen = Color.parseColor("#16A34A");
-            cAmber = Color.parseColor("#D97706");
-            cRed = Color.parseColor("#DC2626");
-        }
+        UdonTheme t = UdonTheme.resolve(this);
+        mIsDark = t.isDark;
+        cBg = t.bg;
+        cSurface = t.surface;
+        cSurfaceAlt = t.surfaceAlt;
+        cHairline = t.hairline;
+        cDrawerBg = t.drawerBg;
+        cTextPrimary = t.textPrimary;
+        cTextSecondary = t.textSecondary;
+        cTextMuted = t.textMuted;
+        cAccent = t.accent;
+        cSendBg = t.sendBg;
+        cSendFg = t.sendFg;
+        cGreen = t.green;
+        cAmber = t.amber;
+        cRed = t.red;
     }
 
     private void applySystemBarAppearance() {
@@ -898,7 +907,62 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         modelCard.addView(mCheckStatusText);
         body.addView(modelCard, cardLp());
 
-        // 3. ComputerControl Engine
+        // 3. System Wake & Screen Vision
+        body.addView(sectionLabel("系统唤醒与截屏能力"));
+        LinearLayout wakeCard = groupCard();
+        mWakeDiagText = new TextView(this);
+        mWakeDiagText.setTextColor(cTextSecondary);
+        mWakeDiagText.setTextSize(13.5f);
+        mWakeDiagText.setLineSpacing(dp(3), 1.2f);
+        wakeCard.addView(mWakeDiagText);
+
+        wakeCard.addView(fieldLabel("截屏翻译默认目标语言"));
+        LinearLayout langSeg = new LinearLayout(this);
+        langSeg.setOrientation(LinearLayout.HORIZONTAL);
+        langSeg.setBackground(roundRect(cSurfaceAlt, Color.TRANSPARENT, dp(12)));
+        langSeg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        for (int i = 0; i < LANG_CODES.length; i++) {
+            final String code = LANG_CODES[i];
+            TextView tv = new TextView(this);
+            tv.setText(LANG_LABELS[i]);
+            tv.setGravity(Gravity.CENTER);
+            tv.setTextSize(12.5f);
+            tv.setPadding(0, dp(8), 0, dp(8));
+            tv.setOnClickListener(v -> {
+                TaskStore.setTranslateTargetLang(this, code);
+                updateLangButtons();
+            });
+            mLangButtons[i] = tv;
+            langSeg.addView(tv, weightedLp(1f, 0, 0));
+        }
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lLp.bottomMargin = dp(12);
+        wakeCard.addView(langSeg, lLp);
+
+        LinearLayout wakeBtnRow = new LinearLayout(this);
+        wakeBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button defaultAssistBtn = solidButton("默认数字助手设置", false);
+        defaultAssistBtn.setOnClickListener(v -> openSystemSetting(Settings.ACTION_VOICE_INPUT_SETTINGS));
+        Button powerGestureBtn = solidButton("电源键手势设置", false);
+        powerGestureBtn.setOnClickListener(v -> openSystemSetting("android.settings.GESTURE_SETTINGS"));
+        wakeBtnRow.addView(defaultAssistBtn, weightedLp(1f, 0, dp(8)));
+        wakeBtnRow.addView(powerGestureBtn, weightedLp(1f, 0, 0));
+        wakeCard.addView(wakeBtnRow);
+
+        Button testOverlayBtn = solidButton("立即体验无感覆盖层", true);
+        testOverlayBtn.setOnClickListener(v -> {
+            if (!UdonVoiceInteractionService.showOverlayNow(null)) {
+                toast("请先在「默认数字助手设置」中选中紫霄助手");
+            }
+        });
+        LinearLayout.LayoutParams toLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        toLp.topMargin = dp(10);
+        wakeCard.addView(testOverlayBtn, toLp);
+        body.addView(wakeCard, cardLp());
+
+        // 4. ComputerControl Engine
         body.addView(sectionLabel("后台控制引擎"));
         LinearLayout diagCard = groupCard();
         mDiagText = new TextView(this);
@@ -922,7 +986,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         body.addView(diagCard, cardLp());
 
         TextView foot = new TextView(this);
-        foot.setText("org.udon.assistant · v1.3 · Android 17 ComputerControl");
+        foot.setText("org.udon.assistant · v2.0 · Android 17 VoiceInteraction + ComputerControl");
         foot.setTextColor(cTextMuted);
         foot.setTextSize(12);
         foot.setGravity(Gravity.CENTER);
@@ -1044,7 +1108,9 @@ public final class MainActivity extends Activity implements AssistantService.Sta
                 foot.setPadding(0, dp(5), 0, 0);
 
                 TextView meta = new TextView(this);
-                meta.setText(stateLabel(r.state) + " · " + r.steps + " 步 · "
+                String modeTag = modeLabel(r.mode);
+                String stepPart = r.steps > 0 ? (" · " + r.steps + " 步") : "";
+                meta.setText(modeTag + " · " + stateLabel(r.state) + stepPart + " · "
                         + mDateFmt.format(new Date(r.createdAt)));
                 meta.setTextColor(cTextMuted);
                 meta.setTextSize(11.5f);
@@ -1152,12 +1218,36 @@ public final class MainActivity extends Activity implements AssistantService.Sta
 
     private void openSettings() {
         updateThemeButtons();
+        updateLangButtons();
         refreshSettingsFields();
         refreshDiagnostics();
         mSettingsOpen = true;
         mSettingsOverlay.setVisibility(View.VISIBLE);
         mSettingsOverlay.setAlpha(0f);
         mSettingsOverlay.animate().alpha(1f).setDuration(160).start();
+    }
+
+    private void updateLangButtons() {
+        String cur = TaskStore.getTranslateTargetLang(this);
+        for (int i = 0; i < LANG_CODES.length; i++) {
+            boolean sel = LANG_CODES[i].equals(cur);
+            if (mLangButtons[i] == null) continue;
+            mLangButtons[i].setTextColor(sel ? cTextPrimary : cTextSecondary);
+            mLangButtons[i].setTypeface(sel ? FONT_MEDIUM : FONT_REGULAR);
+            mLangButtons[i].setBackground(sel ? roundRect(cSurface, Color.TRANSPARENT, dp(9)) : null);
+        }
+    }
+
+    private void openSystemSetting(String action) {
+        try {
+            startActivity(new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable ignored) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Throwable ignored2) {
+            }
+        }
     }
 
     private void closeSettings() {
@@ -1185,13 +1275,30 @@ public final class MainActivity extends Activity implements AssistantService.Sta
 
     private void refreshDiagnostics() {
         boolean avail = ComputerControlDriver.isAvailable(this);
+        if (mWakeDiagText != null) {
+            boolean visReady = UdonVoiceInteractionService.isServiceReady();
+            String curAssist = Settings.Secure.getString(
+                    getContentResolver(), Settings.Secure.VOICE_INTERACTION_SERVICE);
+            boolean isDefaultAssist = visReady
+                    || (curAssist != null && curAssist.contains("org.udon.assistant"));
+            int powerLong = Settings.Global.getInt(
+                    getContentResolver(), Settings.Global.POWER_BUTTON_LONG_PRESS, 5);
+            boolean canCapture = checkSelfPermission("android.permission.READ_FRAME_BUFFER")
+                    == PackageManager.PERMISSION_GRANTED;
+            mWakeDiagText.setText(
+                    "默认数字助手：" + (isDefaultAssist ? "已绑定紫霄助手" : "未设为默认（点击下方设置）")
+                    + "\n长按电源键：" + (powerLong == 5 ? "唤起紫霄助手（电源+音量上为关机菜单）" : "当前非助手模式")
+                    + "\n无感截屏权限：" + (canCapture ? "已授权（READ_FRAME_BUFFER）" : "未授权"));
+        }
         if (mDiagText != null) {
             mDiagText.setText("协议版本：ComputerControl v"
                     + VirtualDeviceManager.COMPUTER_CONTROL_VERSION
                     + "\n底座状态：" + (avail ? "已就绪（系统平台签名直通）" : "不可用"));
         }
         if (mWelcomeCaption != null) {
-            mWelcomeCaption.setText(avail ? "后台独立运行 · 主屏零打扰" : "后台控制底座未就绪");
+            mWelcomeCaption.setText(avail
+                    ? "长按电源键无感唤起 · 后台独立运行"
+                    : "后台控制底座未就绪");
             mWelcomeCaption.setTextColor(avail ? cTextSecondary : cRed);
         }
     }
@@ -1377,6 +1484,17 @@ public final class MainActivity extends Activity implements AssistantService.Sta
             getSystemService(ClipboardManager.class).setPrimaryClip(
                     ClipData.newPlainText("UdonAssistant", sb.toString()));
             toast("已复制");
+        }
+    }
+
+    private static String modeLabel(String mode) {
+        switch (mode == null ? "" : mode) {
+            case "translate": return "截屏翻译";
+            case "vision": return "截图识图";
+            case "summary": return "屏幕总结";
+            case "chat": return "对话";
+            case "open": return "试开应用";
+            default: return "后台代办";
         }
     }
 

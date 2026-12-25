@@ -114,6 +114,18 @@ final class TaskStore {
                 .apply();
     }
 
+    /** Preferred translation target language code: zh-CN, en, ja, ko. */
+    static String getTranslateTargetLang(Context context) {
+        return context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE)
+                .getString("translate_target_lang", "zh-CN");
+    }
+
+    static void setTranslateTargetLang(Context context, String lang) {
+        context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("translate_target_lang", lang == null ? "zh-CN" : lang)
+                .apply();
+    }
+
     static void saveModelConfig(Context context, String endpoint, String model, String apiKey)
             throws Exception {
         context.getSharedPreferences(MODEL_PREFS, Context.MODE_PRIVATE).edit()
