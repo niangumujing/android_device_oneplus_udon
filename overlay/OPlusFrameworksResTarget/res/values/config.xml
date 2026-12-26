@@ -968,4 +968,16 @@
         <item>org.udon.assistant</item>
     </string-array>
 
+    <!-- Default system digital assistant (VoiceInteractionService) -->
+    <string name="config_defaultAssistant" translatable="false">org.udon.assistant</string>
+
+    <!-- Long press power invokes Zixiao Assistant (5 = LONG_PRESS_POWER_ASSISTANT) -->
+    <integer name="config_longPressOnPowerBehavior">5</integer>
+
+    <!-- Very long press power still opens Global Actions power menu as fallback (1 = GLOBAL_ACTIONS) -->
+    <integer name="config_veryLongPressOnPowerBehavior">1</integer>
+
+    <!-- Power + Volume Up chord opens Global Actions power menu (2 = GLOBAL_ACTIONS) -->
+    <integer name="config_keyChordPowerVolumeUp">2</integer>
+
 </resources>
