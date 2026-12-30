@@ -85,6 +85,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
     private boolean mSettingsOpen = false;
     private TaskStore.TaskRecord mViewingRecord = null;
     private String mLastObservedTaskId = "";
+    private String mRenderedTurnsSignature = "";
 
     // Layout refs
     private LinearLayout mTopBar;
@@ -94,6 +95,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
 
     // Editorial conversation stream
     private ScrollView mChatScroll;
+    private LinearLayout mHistoryTurnsContainer;
     private TextView mUserPromptText;
     private ImageView mAssistMark;
     private View mAssistStatusDot;
@@ -391,7 +393,14 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         stream.setOrientation(LinearLayout.VERTICAL);
         stream.setPadding(dp(20), dp(10), dp(20), dp(24));
 
-        // User message bubble (soft matte pill, right-aligned)
+        // Earlier turns in multi-turn conversations
+        mHistoryTurnsContainer = new LinearLayout(this);
+        mHistoryTurnsContainer.setOrientation(LinearLayout.VERTICAL);
+        mHistoryTurnsContainer.setVisibility(View.GONE);
+        stream.addView(mHistoryTurnsContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Latest user message bubble (soft matte pill, right-aligned)
         LinearLayout userWrap = new LinearLayout(this);
         userWrap.setOrientation(LinearLayout.HORIZONTAL);
         userWrap.setGravity(Gravity.END);
@@ -1031,14 +1040,29 @@ public final class MainActivity extends Activity implements AssistantService.Sta
             toast(mTaskMode ? "请先输入任务" : "请先输入问题");
             return;
         }
+        String activeConvId = resolveActiveConversationId();
         mViewingRecord = null;
         mShowWelcome = false;
         mPromptInput.setText("");
-        if (mTaskMode) {
+        if (!activeConvId.isEmpty()) {
+            AssistantService.continueConversation(this, activeConvId, text, mTaskMode);
+        } else if (mTaskMode) {
             AssistantService.startTask(this, text);
         } else {
             AssistantService.startChat(this, text);
         }
+    }
+
+    private String resolveActiveConversationId() {
+        if (mShowWelcome) return "";
+        if (mViewingRecord != null) {
+            return "open".equals(mViewingRecord.mode) ? "" : mViewingRecord.id;
+        }
+        AssistantService.StateSnapshot s = AssistantService.currentState();
+        if (s.taskId.isEmpty() || "idle".equals(s.state) || "open".equals(s.mode)) {
+            return "";
+        }
+        return s.taskId;
     }
 
     private void resetToWelcome() {
@@ -1049,6 +1073,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         }
         mViewingRecord = null;
         mShowWelcome = true;
+        mRenderedTurnsSignature = "";
         renderCurrentView(s);
     }
 
@@ -1061,7 +1086,26 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         mSegChat.setTypeface(!mTaskMode ? FONT_MEDIUM : FONT_REGULAR);
         mSegChat.setBackground(!mTaskMode ? roundRect(cSurface, Color.TRANSPARENT, dp(13)) : null);
 
-        mPromptInput.setHint(mTaskMode ? "输入任务，后台自动帮你办…" : "直接提问…");
+        updateComposerHint(AssistantService.currentState());
+    }
+
+    private void updateComposerHint(AssistantService.StateSnapshot s) {
+        if (mPromptInput == null) return;
+        if (mShowWelcome) {
+            mPromptInput.setHint(mTaskMode ? "输入任务，后台自动帮你办…" : "直接提问…");
+            return;
+        }
+        boolean waitingResume = mViewingRecord == null && s != null
+                && ("paused".equals(s.state) || "blocked".equals(s.state)
+                        || "failed".equals(s.state))
+                && s.hasSession;
+        if (mTaskMode && waitingResume) {
+            mPromptInput.setHint("输入补充指示，或发「继续干」继续执行…");
+        } else if (mTaskMode) {
+            mPromptInput.setHint("在当前对话继续下达指令…");
+        } else {
+            mPromptInput.setHint("在当前对话继续追问…");
+        }
     }
 
     private void updateThemeButtons() {
@@ -1175,6 +1219,8 @@ public final class MainActivity extends Activity implements AssistantService.Sta
                 row.setOnClickListener(v -> {
                     mViewingRecord = r;
                     mShowWelcome = false;
+                    mTaskMode = !"chat".equals(r.mode);
+                    updateModeToggle();
                     closeDrawer();
                     renderCurrentView(AssistantService.currentState());
                 });
@@ -1398,6 +1444,7 @@ public final class MainActivity extends Activity implements AssistantService.Sta
 
         mWelcomeView.setVisibility(showStream ? View.GONE : View.VISIBLE);
         mChatScroll.setVisibility(showStream ? View.VISIBLE : View.GONE);
+        updateComposerHint(s);
 
         if (!showStream) {
             mMirrorView.detach();
@@ -1406,7 +1453,20 @@ public final class MainActivity extends Activity implements AssistantService.Sta
 
         if (mViewingRecord != null) {
             TaskStore.TaskRecord r = mViewingRecord;
-            mUserPromptText.setText(r.prompt);
+            int lastUserIdx = -1;
+            for (int i = r.turns.size() - 1; i >= 0; i--) {
+                if ("user".equals(r.turns.get(i).role)) {
+                    lastUserIdx = i;
+                    break;
+                }
+            }
+            if (lastUserIdx > 0) {
+                renderEarlierTurns(r.id + ":hist", r.turns.subList(0, lastUserIdx));
+                mUserPromptText.setText(r.turns.get(lastUserIdx).text);
+            } else {
+                renderEarlierTurns(r.id + ":hist", java.util.Collections.emptyList());
+                mUserPromptText.setText(r.prompt);
+            }
             mAssistStatusDot.setBackground(circle(stateColor(r.state)));
             mAssistStatusTitle.setText(stateLabel(r.state)
                     + (r.currentApp.isEmpty() ? "" : " · " + r.currentApp));
@@ -1435,14 +1495,29 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         }
 
         boolean activeRunning = "running".equals(s.state);
-        mUserPromptText.setText(s.prompt.isEmpty() ? "后台任务" : s.prompt);
+        int lastUserIdx = -1;
+        for (int i = s.turns.size() - 1; i >= 0; i--) {
+            if ("user".equals(s.turns.get(i).role)) {
+                lastUserIdx = i;
+                break;
+            }
+        }
+        if (lastUserIdx > 0) {
+            renderEarlierTurns(s.taskId + ":live", s.turns.subList(0, lastUserIdx));
+            mUserPromptText.setText(s.turns.get(lastUserIdx).text);
+        } else {
+            renderEarlierTurns(s.taskId + ":live", java.util.Collections.emptyList());
+            String latestPrompt = lastUserIdx == 0 ? s.turns.get(0).text : s.prompt;
+            mUserPromptText.setText(latestPrompt.isEmpty() ? "后台任务" : latestPrompt);
+        }
+
         mAssistStatusDot.setBackground(circle(stateColor(s.state)));
         mAssistStatusTitle.setText(stateLabel(s.state)
                 + (s.currentApp.isEmpty() ? "" : " · " + s.currentApp));
 
         if (s.displayId > 0 && s.hasSession) {
             mDisplayTag.setVisibility(View.VISIBLE);
-            mDisplayTag.setText("隐藏屏 #" + s.displayId);
+            mDisplayTag.setText(s.handedOffToMain ? "主屏操作中" : "隐藏屏 #" + s.displayId);
         } else {
             mDisplayTag.setVisibility(View.GONE);
         }
@@ -1477,30 +1552,33 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         mUnfinishedNotice.setVisibility(s.unfinishedText.isEmpty() ? View.GONE : View.VISIBLE);
         mUnfinishedNotice.setText(s.unfinishedText);
 
-        boolean showPreview = s.hasSession;
+        boolean showPreview = s.hasSession && !s.handedOffToMain;
         boolean showPause = activeRunning && s.hasSession;
-        boolean showResume = ("paused".equals(s.state) || "blocked".equals(s.state))
+        boolean showResume = ("paused".equals(s.state) || "blocked".equals(s.state)
+                || "failed".equals(s.state))
                 && s.hasSession && "task".equals(s.mode);
         mChipPreview.setVisibility(showPreview ? View.VISIBLE : View.GONE);
         mChipPreview.setText(mPreviewExpanded ? "收起画面" : "实时画面");
         mChipPause.setVisibility(showPause ? View.VISIBLE : View.GONE);
         mChipResume.setVisibility(showResume ? View.VISIBLE : View.GONE);
+        mChipResume.setText(s.handedOffToMain ? "拉回后台继续" : "继续执行");
         mActionRow1.setVisibility((showPreview || showPause || showResume) ? View.VISIBLE : View.GONE);
 
         boolean canCopy = !s.completedText.isEmpty() || !s.unfinishedText.isEmpty();
-        mChipHandoff.setVisibility(s.hasSession ? View.VISIBLE : View.GONE);
+        mChipHandoff.setVisibility(s.hasSession && !s.handedOffToMain ? View.VISIBLE : View.GONE);
         mChipDiscard.setVisibility(s.hasSession ? View.VISIBLE : View.GONE);
         mChipCopy.setVisibility(canCopy ? View.VISIBLE : View.GONE);
         mActionRow2.setVisibility((s.hasSession || canCopy) ? View.VISIBLE : View.GONE);
 
         ComputerControlSession session = AssistantService.activeSession();
-        boolean shouldShowMirror = session != null && (mPreviewExpanded || s.needsIntervention);
+        boolean shouldShowMirror = session != null && !s.handedOffToMain
+                && (mPreviewExpanded || s.needsIntervention);
         mMirrorWrap.setVisibility(shouldShowMirror ? View.VISIBLE : View.GONE);
         if (shouldShowMirror) {
             boolean interactive = s.needsIntervention
                     || "paused".equals(s.state) || "blocked".equals(s.state);
             mMirrorCaption.setText(interactive
-                    ? "原地介入 · 可直接点击或输入，完成后点「继续执行」或「移到主屏接管」"
+                    ? "原地介入 · 可直接点击或输入，完成后点「继续执行」或直接发消息继续"
                     : "后台隐藏屏预览（只读）");
             mMirrorCaption.setTextColor(interactive ? cAccent : cTextSecondary);
             mMirrorWrap.setBackground(roundRect(cSurface, interactive ? cAccent : cHairline, dp(18)));
@@ -1510,6 +1588,96 @@ public final class MainActivity extends Activity implements AssistantService.Sta
         }
 
         mChatScroll.post(() -> mChatScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void renderEarlierTurns(String scopeKey, List<TaskStore.Turn> turns) {
+        if (turns == null || turns.isEmpty()) {
+            mRenderedTurnsSignature = "";
+            mHistoryTurnsContainer.removeAllViews();
+            mHistoryTurnsContainer.setVisibility(View.GONE);
+            return;
+        }
+        StringBuilder sig = new StringBuilder(scopeKey).append('|').append(turns.size());
+        for (TaskStore.Turn t : turns) {
+            sig.append('|').append(t.role).append(':').append(t.timestamp)
+                    .append(':').append(t.text.length());
+        }
+        String newSig = sig.toString();
+        if (newSig.equals(mRenderedTurnsSignature)) {
+            mHistoryTurnsContainer.setVisibility(View.VISIBLE);
+            return;
+        }
+        mRenderedTurnsSignature = newSig;
+        mHistoryTurnsContainer.removeAllViews();
+        mHistoryTurnsContainer.setVisibility(View.VISIBLE);
+
+        for (TaskStore.Turn turn : turns) {
+            if ("user".equals(turn.role)) {
+                LinearLayout userWrap = new LinearLayout(this);
+                userWrap.setOrientation(LinearLayout.HORIZONTAL);
+                userWrap.setGravity(Gravity.END);
+                LinearLayout.LayoutParams uwLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                uwLp.bottomMargin = dp(16);
+
+                TextView bubble = new TextView(this);
+                bubble.setText(turn.text);
+                bubble.setTextColor(cTextPrimary);
+                bubble.setTextSize(15);
+                bubble.setLineSpacing(dp(3), 1.2f);
+                bubble.setBackground(roundRect(cSurfaceAlt, Color.TRANSPARENT, dp(20)));
+                bubble.setPadding(dp(16), dp(11), dp(16), dp(11));
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                bLp.leftMargin = dp(52);
+                userWrap.addView(bubble, bLp);
+                mHistoryTurnsContainer.addView(userWrap, uwLp);
+            } else {
+                LinearLayout block = new LinearLayout(this);
+                block.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams blLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blLp.bottomMargin = dp(20);
+
+                LinearLayout hdr = new LinearLayout(this);
+                hdr.setOrientation(LinearLayout.HORIZONTAL);
+                hdr.setGravity(Gravity.CENTER_VERTICAL);
+
+                View av = chibiAvatar(dp(24), false, R.drawable.udon_chibi_mini);
+                LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+                avLp.rightMargin = dp(8);
+                hdr.addView(av, avLp);
+
+                View dot = new View(this);
+                dot.setBackground(circle(stateColor(turn.status)));
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+                dLp.rightMargin = dp(6);
+                hdr.addView(dot, dLp);
+
+                TextView st = new TextView(this);
+                String statusStr = turn.status.isEmpty() ? "已回复" : stateLabel(turn.status);
+                if (!turn.app.isEmpty()) statusStr += " · " + turn.app;
+                if (turn.steps > 0) statusStr += " · " + turn.steps + " 步";
+                st.setText(statusStr);
+                st.setTextColor(cTextSecondary);
+                st.setTextSize(12.5f);
+                st.setTypeface(FONT_MEDIUM);
+                hdr.addView(st);
+                block.addView(hdr);
+
+                if (!turn.text.isEmpty()) {
+                    TextView body = new TextView(this);
+                    body.setText(MarkdownText.format(turn.text, cSurfaceAlt));
+                    body.setTextColor(cTextPrimary);
+                    body.setTextSize(14.5f);
+                    body.setLineSpacing(dp(3), 1.28f);
+                    body.setTextIsSelectable(true);
+                    body.setPadding(dp(32), dp(6), 0, 0);
+                    block.addView(body);
+                }
+                mHistoryTurnsContainer.addView(block, blLp);
+            }
+        }
     }
 
     private void copyCurrentResult() {

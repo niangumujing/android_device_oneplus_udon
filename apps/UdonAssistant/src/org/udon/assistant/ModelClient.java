@@ -96,14 +96,35 @@ final class ModelClient {
         if (c != null) c.disconnect();
     }
 
-    /** Direct conversational reply for pure Q&A without launching a virtual display. */
-    String chatReply(String endpoint, String model, String key, String promptText) throws Exception {
+    /** Direct conversational reply supporting single-turn and multi-turn conversation history. */
+    String chatReply(String endpoint, String model, String key, String promptText,
+            List<TaskStore.Turn> historyTurns) throws Exception {
         long run = mCancellations.get();
         validate(endpoint, model);
         JSONArray messages = new JSONArray()
                 .put(ActionPolicy.obj("role", "system", "content",
-                        "你是 Android 17 系统内置 AI 助手（紫霄月华）。回答简明清晰、直接有帮助。"))
-                .put(ActionPolicy.obj("role", "user", "content", promptText));
+                        "你是 Android 17 系统内置 AI 助手（紫霄月华）。回答简明清晰、直接有帮助。"));
+        if (historyTurns != null && !historyTurns.isEmpty()) {
+            int start = Math.max(0, historyTurns.size() - 16);
+            for (int i = start; i < historyTurns.size(); i++) {
+                TaskStore.Turn turn = historyTurns.get(i);
+                if (turn.text == null || turn.text.trim().isEmpty()) continue;
+                String role = "assistant".equals(turn.role) ? "assistant" : "user";
+                messages.put(ActionPolicy.obj("role", role, "content", turn.text));
+            }
+        }
+        // Ensure latest prompt is sent if not already the last user message.
+        boolean alreadyLast = false;
+        if (messages.length() > 1) {
+            JSONObject last = messages.optJSONObject(messages.length() - 1);
+            if (last != null && "user".equals(last.optString("role"))
+                    && promptText.equals(last.optString("content"))) {
+                alreadyLast = true;
+            }
+        }
+        if (!alreadyLast) {
+            messages.put(ActionPolicy.obj("role", "user", "content", promptText));
+        }
         JSONObject body = ActionPolicy.obj("model", model.trim(), "messages", messages,
                 "max_tokens", 1024);
         String response = request(endpoint.trim(), key, body, run);
@@ -428,6 +449,7 @@ final class ModelClient {
                 + "若浏览器出现“未连接到互联网/无网络”横幅但网页实际可加载，请忽略该误报提示并直接在地址栏访问网址或搜索（例如 https://m.baidu.com/s?wd=关键词），不要去设置修改网络。"
                 + "nodes 行格式为 [id,类,文字,资源ID,[左,上,右,下],flags]，flags 1可点、2可长按、4可输入、8可滚动。"
                 + "ID 只属于当前观察，严禁复用历史 ID；若控件树为空或点击未生效请根据截图和原始屏幕尺寸使用坐标。"
+                + "当提示用户已完成手动操控/介入或发出后续补充指示（如“继续干”）时，务必以当前最新画面与已收集笔记为准，直接推进尚未完成的原始目标及最新指示，不要重复已完成的操作。"
                 + "安装任务的 done 必须包含 installed_packages:[\"目标包名\"] 且已在 installedPackages 中核实。";
 
         JSONObject metadata = new JSONObject(observation.toString());

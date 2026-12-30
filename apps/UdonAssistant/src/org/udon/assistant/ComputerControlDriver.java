@@ -66,6 +66,7 @@ final class ComputerControlDriver {
     private volatile boolean mRebindingProxy = false;
     private volatile CountDownLatch mStabilityLatch = new CountDownLatch(0);
     private volatile CountDownLatch mLastCloseLatch = new CountDownLatch(0);
+    private volatile CountDownLatch mResumeLatch = null;
 
     ComputerControlDriver(Context context) {
         mContext = context.getApplicationContext();
@@ -121,6 +122,10 @@ final class ComputerControlDriver {
 
     int getHandedOffTaskId() {
         return mHandedOffTaskId;
+    }
+
+    boolean isHandedOffToMain() {
+        return mHandedOffTaskId > 0 && hasSession();
     }
 
     void openSession(String initialPackage) throws Exception {
@@ -196,6 +201,8 @@ final class ComputerControlDriver {
                 mBlockReason = 0;
                 mBlockingPackage = "";
                 activeLatch.countDown();
+                CountDownLatch rl = mResumeLatch;
+                if (rl != null) rl.countDown();
                 LifecycleListener l = mListener;
                 if (l != null) l.onSessionActive();
             }
@@ -223,6 +230,8 @@ final class ComputerControlDriver {
                 mHandedOffTaskId = -1;
                 mTree.invalidate();
                 closeLatch.countDown();
+                CountDownLatch rl = mResumeLatch;
+                if (rl != null) rl.countDown();
                 LifecycleListener l = mListener;
                 if (l != null) l.onSessionClosed(closeReason);
             }
@@ -520,17 +529,76 @@ final class ComputerControlDriver {
         }
     }
 
-    /** Exits blocked/intervention state and returns control to AI. */
-    void resumeFromUserIntervention() {
+    /**
+     * Exits blocked/intervention state and synchronously waits for LifecycleCallback.onActive()
+     * so callers never race into executeLoop() while mActive is still false.
+     *
+     * @return true if the session is now active and ready for AI observation/actions.
+     */
+    boolean resumeFromUserIntervention(long timeoutMs) {
         ComputerControlSession session = getActiveSession();
-        if (session != null) {
-            if (mHandedOffTaskId > 0) {
-                session.returnTaskToSession(mHandedOffTaskId);
+        if (session == null) return false;
+
+        int handedOffTaskId = mHandedOffTaskId;
+        if (mActive && handedOffTaskId <= 0) {
+            return true;
+        }
+
+        CountDownLatch latch = new CountDownLatch(1);
+        mResumeLatch = latch;
+        try {
+            if (handedOffTaskId > 0) {
                 mHandedOffTaskId = -1;
+                boolean returned = false;
+                try {
+                    returned = session.returnTaskToSession(handedOffTaskId);
+                } catch (Throwable t) {
+                    Log.w(TAG, "returnTaskToSession failed for taskId=" + handedOffTaskId, t);
+                }
+                if (!returned) {
+                    try {
+                        session.requestUnblock();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "requestUnblock fallback failed", t);
+                    }
+                }
             } else {
                 session.requestUnblock();
             }
+
+            if (!mActive) {
+                try {
+                    latch.await(Math.max(200L, timeoutMs), TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                }
+            }
+        } finally {
+            if (mResumeLatch == latch) {
+                mResumeLatch = null;
+            }
         }
+
+        if (!mActive || !hasSession()) {
+            return false;
+        }
+
+        // Wait briefly for AccessibilityDisplayProxy to report windows again after unblock / task return.
+        long winDeadline = SystemClock.uptimeMillis() + 800;
+        while (SystemClock.uptimeMillis() < winDeadline && mActive && hasSession()) {
+            List<AccessibilityWindowInfo> windows = session.getAccessibilityWindows();
+            if (windows != null && !windows.isEmpty()) {
+                break;
+            }
+            SystemClock.sleep(80);
+        }
+        return mActive && hasSession();
+    }
+
+    boolean hasVisibleWindows() {
+        ComputerControlSession session = getActiveSession();
+        if (session == null) return false;
+        List<AccessibilityWindowInfo> windows = session.getAccessibilityWindows();
+        return windows != null && !windows.isEmpty();
     }
 
     /** Moves all automated tasks to main display and closes the session (permanent handoff). */
