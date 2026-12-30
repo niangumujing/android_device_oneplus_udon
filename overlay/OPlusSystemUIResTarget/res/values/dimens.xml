@@ -15,14 +15,33 @@
     <!-- the padding on the top of the statusbar (usually 0) -->
     <dimen name="status_bar_padding_top">11px</dimen>
 
+    <!-- Symmetric rounded corner content padding (20dp = 60px at 480dpi) matching
+         ongoing_appops_dot_min_padding so status bar and shade header stay centered
+         and clear udon's 113px curved top corners equally on both sides -->
+    <dimen name="rounded_corner_content_padding">20dp</dimen>
+
+    <!-- Balanced horizontal status bar padding (compensates for status_bar_icons_padding_end
+         and replaces legacy removed system_icons_keyguard_padding_end in A17) -->
+    <dimen name="status_bar_padding_start">6dp</dimen>
+    <dimen name="status_bar_padding_end">4dp</dimen>
+
     <!-- Height of the status bar header bar when on Keyguard (match status_bar_height) -->
     <dimen name="status_bar_header_height_keyguard">@*android:dimen/status_bar_height</dimen>
 
     <!-- Bottom margin size when fingerprint in display is active -->
     <dimen name="keyguard_indication_margin_bottom">11dp</dimen>
 
-    <!-- Margin on the right side of the system icon group on Keyguard. -->
-    <dimen name="system_icons_keyguard_padding_end">6.5dp</dimen>
+    <!-- Clean breathing room below udon's 110px punch-hole status bar for floating HUN cards -->
+    <dimen name="heads_up_status_bar_padding">10dp</dimen>
+
+    <!-- Harmonized frosted-glass window blur (22dp = 66px at 480dpi) across Notification Shade,
+         QS Control Center, and Freeform Sidebar so underlying pages stay softly recognizable -->
+    <dimen name="max_shade_window_blur_radius">22dp</dimen>
+
+    <!-- Volume dialog edge clearance for udon's curved OLED edge (16dp - 4dp overhang = 12dp,
+         matching FreeformSidebarController's 12dp horizontal margin) and harmonized 22dp glass blur -->
+    <dimen name="volume_dialog_window_margin">16dp</dimen>
+    <dimen name="volume_dialog_background_surface_blur_radius">22dp</dimen>
 
 
     <!-- Microns/ums (1000 um = 1mm) per pixel for the given device. If unspecified, UI that
